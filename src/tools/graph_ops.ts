@@ -7,8 +7,15 @@ export async function handleCreateEntity(db: Database, args: any, embedder?: any
     const type = args?.type as string;
     const observations = (args?.observations as string[]) || [];
 
-    // Check for existing entity via fuzzy match (Levenshtein <= 2)
-    let existing = db.prepare(`SELECT id, name FROM entities WHERE levenshtein(name, ?) <= 2 LIMIT 1`).get(name) as any;
+    // Exact, case-insensitive match instead of fuzzy: with Levenshtein <= 2,
+    // "AWS" resolved to "Age" and "GCP" to "Gap". A case-sensitive exact match
+    // takes precedence over one that differs only by case.
+    let existing = db.prepare(`
+        SELECT id, name FROM entities
+        WHERE name = ? COLLATE NOCASE
+        ORDER BY name = ? DESC
+        LIMIT 1
+    `).get(name, name) as any;
     
     let entityId = existing?.id;
     let message = "";
@@ -186,11 +193,17 @@ export async function handleUpdateEntity(db: Database, args: any, embedder?: any
     
     if (updates.length > 0) {
         const tx = db.transaction(() => {
+            // memory_relations references relations without ON UPDATE CASCADE, so the
+            // entities -> relations cascade left it dangling ("FOREIGN KEY constraint
+            // failed"). Defer FK checks to commit and update it explicitly.
+            db.pragma('defer_foreign_keys = ON');
             db.prepare(`UPDATE entities SET ${updates.join(", ")} WHERE id = ?`).run(...params, entity.id);
-            
+
             if (newName && newName !== currentName) {
                 db.prepare("UPDATE relations SET source = ? WHERE source = ?").run(newName, currentName);
                 db.prepare("UPDATE relations SET target = ? WHERE target = ?").run(newName, currentName);
+                db.prepare("UPDATE memory_relations SET source = ? WHERE source = ?").run(newName, currentName);
+                db.prepare("UPDATE memory_relations SET target = ? WHERE target = ?").run(newName, currentName);
             }
         });
         tx();

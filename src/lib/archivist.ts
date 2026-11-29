@@ -148,13 +148,11 @@ export class NlpArchivist implements Archivist {
              // Note: Levenshtein is expensive, so maybe skip allowed duplicates or rely on exact for now?
              // Let's stick to the previous logic but optimized:
              try {
-                // Try Exact Match first (fast)
-                let existing = this.db.prepare('SELECT id FROM entities WHERE name = ?').get(cleanName) as any;
-                
-                // If not found, try fuzzy (slower)
-                if (!existing) {
-                    existing = this.db.prepare('SELECT id FROM entities WHERE levenshtein(name, ?) <= 2 LIMIT 1').get(cleanName) as any;
-                }
+                // Exact, case-insensitive match only: the Levenshtein <= 2 fallback
+                // linked memories to unrelated entities ("GCP" -> "Gap", "Tex" -> "Team").
+                let existing = this.db.prepare(
+                    'SELECT id FROM entities WHERE name = ? COLLATE NOCASE ORDER BY name = ? DESC LIMIT 1'
+                ).get(cleanName, cleanName) as any;
 
                 if (!existing) {
                     const id = uuidv4();
@@ -517,9 +515,10 @@ export class LlmArchivist implements Archivist {
         if (json.entities) {
             for (const e of json.entities) {
                 try {
+                    // Exact, case-insensitive match (no Levenshtein, see NlpArchivist)
                     const existingBeforeEmbed = this.db.prepare(`
                         SELECT id FROM entities
-                        WHERE levenshtein(name, ?) <= 2
+                        WHERE name = ? COLLATE NOCASE
                         LIMIT 1
                     `).get(e.name) as { id: string } | undefined;
                     let embedded: Float32Array | undefined;
@@ -539,9 +538,10 @@ export class LlmArchivist implements Archivist {
 
                         let existing = this.db.prepare(`
                             SELECT id, name FROM entities
-                            WHERE levenshtein(name, ?) <= 2
+                            WHERE name = ? COLLATE NOCASE
+                            ORDER BY name = ? DESC
                             LIMIT 1
-                        `).get(e.name) as
+                        `).get(e.name, e.name) as
                             | { id: string; name: string }
                             | undefined;
                         if (!existing) {
