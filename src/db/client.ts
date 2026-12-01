@@ -47,7 +47,9 @@ export function getDb(customPath?: string) {
   }
 
   const db = new Database(dbPath);
-  
+  // Enforce FKs on every connection (the worker never runs initSchema, which also sets this).
+  db.pragma('foreign_keys = ON');
+
   // Register custom functions
   db.function('levenshtein', (a: any, b: any) => levenshtein(String(a), String(b)));
   // Load sqlite-vec extension. Upstream does not publish a Windows ARM64 npm

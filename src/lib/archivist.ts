@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { Worker } from 'worker_threads';
 import { fileURLToPath } from 'url';
 import path from 'path';
+import { normalizeEntityName, resolveEntity } from './entity_resolution.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -139,20 +140,18 @@ export class NlpArchivist implements Archivist {
         }
 
         // 2. Entities & Embeddings
+        // Raw extracted name -> stored entity name, so relations point at what was resolved.
+        const resolvedNames = new Map<string, string>();
         for (const e of entities) {
-             const cleanName = e.name.replace(/[.,!?]$/, "").trim();
+             const cleanName = e.name.trim().replace(/[-:;.,!? ]+$/, "").trim();
              if (cleanName.length < 2) continue;
-             
-             // Check existence logic can be inside or outside, but inside transaction is safer for consistency
-             // We use a simple fuzzy check or exact match. For speed, exact match first.
-             // Note: Levenshtein is expensive, so maybe skip allowed duplicates or rely on exact for now?
-             // Let's stick to the previous logic but optimized:
+
              try {
-                // Exact, case-insensitive match only: the Levenshtein <= 2 fallback
-                // linked memories to unrelated entities ("GCP" -> "Gap", "Tex" -> "Team").
-                let existing = this.db.prepare(
-                    'SELECT id FROM entities WHERE name = ? COLLATE NOCASE ORDER BY name = ? DESC LIMIT 1'
-                ).get(cleanName, cleanName) as any;
+                // Exact / normalized / alias, then the ending and fuzzy rules
+                // (see entity_resolution.ts). No raw Levenshtein <= 2: it linked
+                // memories to unrelated entities ("GCP" -> "Gap", "Tex" -> "Team").
+                let existing: { id: string; name: string } | undefined =
+                    resolveEntity(this.db, cleanName, { type: e.type, heuristics: true });
 
                 if (!existing) {
                     const id = uuidv4();
@@ -162,15 +161,14 @@ export class NlpArchivist implements Archivist {
                             'UPDATE entities SET auto_generated = 1 WHERE id = ?'
                         ).run(id);
                     } catch {}
-                    existing = { id };
-                    // Embeddings must be handled OUTSIDE the blocking transaction if they are async/slow?
-                    // Actually, better-sqlite3 transactions are synchronous. We can't await inside.
-                    // So we must gather IDs here and return them for embedding? 
-                    // OR: We store the embedding *data* passed in.
+                    existing = { id, name: cleanName };
+                    // better-sqlite3 transactions are synchronous, so embeddings are
+                    // computed before the transaction and only stored here.
                     if (e.embedding) {
                         this.db.prepare('INSERT INTO vec_entities (rowid, embedding) VALUES ((SELECT rowid FROM entities WHERE id = ?), ?)').run(id, e.embedding);
                     }
                 }
+                resolvedNames.set(e.name, existing.name);
                 if (memoryId && existing?.id) {
                     try {
                         this.db.prepare(`
@@ -180,12 +178,17 @@ export class NlpArchivist implements Archivist {
                     } catch {}
                 }
              } catch (err: any) {
-                 if (err.code !== 'SQLITE_CONSTRAINT_UNIQUE') console.error("[NlpArchivist] Entity Error:", err.message);
+                 if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') resolvedNames.set(e.name, cleanName);
+                 else console.error("[NlpArchivist] Entity Error:", err.message);
              }
         }
 
-        // 3. Relations
-        for (const r of relations) {
+        // 3. Relations (only between entities that exist; never self-relations)
+        for (const raw of relations) {
+            const source = resolvedNames.get(raw.source);
+            const target = resolvedNames.get(raw.target);
+            if (!source || !target || source === target) continue;
+            const r = { source, target, relation: raw.relation };
             try {
                 const existing = this.db.prepare(`
                     SELECT 1 FROM relations
@@ -511,21 +514,21 @@ export class LlmArchivist implements Archivist {
             try { this.db.prepare('UPDATE memories SET importance = ? WHERE id = ?').run(boundedImportance, memoryId); } catch(e){}
         }
 
-        // 2. Entities
+        // 2. Entities (resolved like NlpArchivist: exact/normalized/alias, then ending/fuzzy)
         if (json.entities) {
             for (const e of json.entities) {
+                if (typeof e?.name !== 'string') continue;
+                const name = normalizeEntityName(e.name);
+                if (name.length < 2) continue;
                 try {
-                    // Exact, case-insensitive match (no Levenshtein, see NlpArchivist)
-                    const existingBeforeEmbed = this.db.prepare(`
-                        SELECT id FROM entities
-                        WHERE name = ? COLLATE NOCASE
-                        LIMIT 1
-                    `).get(e.name) as { id: string } | undefined;
+                    const existingBeforeEmbed = resolveEntity(
+                        this.db, name, { type: e.type, heuristics: true },
+                    );
                     let embedded: Float32Array | undefined;
                     if (!existingBeforeEmbed && this.embedder) {
                         try {
                             const vec = await this.embedder(
-                                e.name + " " + e.type,
+                                name + " " + e.type,
                             );
                             embedded = new Float32Array(vec);
                         } catch (err) {
@@ -536,14 +539,8 @@ export class LlmArchivist implements Archivist {
                     const attachEntity = this.db.transaction(() => {
                         if (!sourceMemoryExists()) return false;
 
-                        let existing = this.db.prepare(`
-                            SELECT id, name FROM entities
-                            WHERE name = ? COLLATE NOCASE
-                            ORDER BY name = ? DESC
-                            LIMIT 1
-                        `).get(e.name, e.name) as
-                            | { id: string; name: string }
-                            | undefined;
+                        let existing: { id: string; name: string } | undefined =
+                            resolveEntity(this.db, name, { type: e.type, heuristics: true });
                         if (!existing) {
                             const id = uuidv4();
                             const imp = typeof json.importance === 'number'
@@ -556,12 +553,12 @@ export class LlmArchivist implements Archivist {
                                 ) VALUES (?, ?, ?, ?, ?, 1)
                             `).run(
                                 id,
-                                e.name,
+                                name,
                                 e.type,
                                 JSON.stringify(e.observations || []),
                                 imp,
                             );
-                            existing = { id, name: e.name };
+                            existing = { id, name };
 
                             if (embedded) {
                                 try {
@@ -578,6 +575,20 @@ export class LlmArchivist implements Archivist {
                                         "[LlmArchivist] Embed insert failed:",
                                         err,
                                     );
+                                }
+                            }
+                        } else if (Array.isArray(e.observations)) {
+                            // Resolved to an existing entity: keep the new facts.
+                            const addObs = this.db.prepare(`
+                                INSERT INTO entity_observations(entity_id, content)
+                                SELECT ?, ? WHERE NOT EXISTS (
+                                    SELECT 1 FROM entity_observations
+                                    WHERE entity_id = ? AND content = ?
+                                )
+                            `);
+                            for (const obs of e.observations) {
+                                if (typeof obs === 'string' && obs.trim()) {
+                                    addObs.run(existing.id, obs, existing.id, obs);
                                 }
                             }
                         }
@@ -609,38 +620,46 @@ export class LlmArchivist implements Archivist {
              } catch (err) {}
         }
 
-        // 4. Relations
+        // 4. Relations (endpoints resolved to existing entities; no self-relations)
         if (json.relations) {
             for (const r of json.relations) {
+                if (typeof r?.source !== 'string' || typeof r?.target !== 'string') continue;
                 try {
                     const attachRelation = this.db.transaction(() => {
                         if (!sourceMemoryExists()) return false;
 
-                        for (const name of [r.source, r.target]) {
-                            this.db.prepare(`
-                                INSERT OR IGNORE INTO entities(
-                                    id, name, type, observations, auto_generated
-                                ) VALUES (?, ?, 'Unknown', '[]', 1)
-                            `).run(uuidv4(), name);
-                            if (memoryId) {
-                                const entity = this.db.prepare(
+                        const endpoints: string[] = [];
+                        for (const rawName of [r.source, r.target]) {
+                            const name = normalizeEntityName(rawName);
+                            const resolved = resolveEntity(this.db, name, { heuristics: true });
+                            let entityId = resolved?.id;
+                            if (!resolved) {
+                                this.db.prepare(`
+                                    INSERT OR IGNORE INTO entities(
+                                        id, name, type, observations, auto_generated
+                                    ) VALUES (?, ?, 'Unknown', '[]', 1)
+                                `).run(uuidv4(), name);
+                                entityId = (this.db.prepare(
                                     'SELECT id FROM entities WHERE name = ?',
-                                ).get(name) as { id: string } | undefined;
-                                if (entity?.id) {
-                                    this.db.prepare(`
-                                        INSERT OR IGNORE INTO memory_entities(
-                                            memory_id, entity_id
-                                        ) VALUES (?, ?)
-                                    `).run(memoryId, entity.id);
-                                }
+                                ).get(name) as { id: string } | undefined)?.id;
+                            }
+                            endpoints.push(resolved?.name ?? name);
+                            if (memoryId && entityId) {
+                                this.db.prepare(`
+                                    INSERT OR IGNORE INTO memory_entities(
+                                        memory_id, entity_id
+                                    ) VALUES (?, ?)
+                                `).run(memoryId, entityId);
                             }
                         }
 
+                        const [source, target] = endpoints;
+                        if (source === target) return true;
                         this.db.prepare(`
                             INSERT OR IGNORE INTO relations(
                                 source, target, relation, auto_generated
                             ) VALUES (?, ?, ?, 1)
-                        `).run(r.source, r.target, r.relation);
+                        `).run(source, target, r.relation);
                         if (memoryId) {
                             this.db.prepare(`
                                 INSERT OR IGNORE INTO memory_relations(
@@ -648,8 +667,8 @@ export class LlmArchivist implements Archivist {
                                 ) VALUES (?, ?, ?, ?)
                             `).run(
                                 memoryId,
-                                r.source,
-                                r.target,
+                                source,
+                                target,
                                 r.relation,
                             );
                         }

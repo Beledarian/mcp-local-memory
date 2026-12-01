@@ -413,13 +413,16 @@ export const DELETE_ENTITY_TOOL: any = {
 
 export const UPDATE_ENTITY_TOOL: any = {
   name: "update_entity",
-  description: "Update an entity's name or type.",
+  description: "Update an entity's name or type, merge it into another entity, or manage its aliases. Renaming keeps the old name as an alias so future mentions still resolve to this entity.",
   inputSchema: {
     type: "object",
     properties: {
         current_name: { type: "string", description: "The current name of the entity." },
-        new_name: { type: "string", description: "The new name (optional)." },
-        new_type: { type: "string", description: "The new type (optional)." }
+        new_name: { type: "string", description: "The new name (optional). If another entity already has this name (or alias), pass merge: true to merge into it." },
+        new_type: { type: "string", description: "The new type (optional)." },
+        merge: { type: "boolean", description: "Merge into the existing entity named new_name: observations, relations and memory links move over, the old name becomes an alias (optional, default false)." },
+        add_aliases: { type: "array", items: { type: "string" }, description: "Alternative names that should resolve to this entity, e.g. abbreviations (optional)." },
+        remove_aliases: { type: "array", items: { type: "string" }, description: "Aliases to remove from this entity (optional)." }
     },
     required: ["current_name"]
   }
