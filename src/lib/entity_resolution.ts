@@ -1,41 +1,30 @@
 import { Database } from 'better-sqlite3';
 
 /**
- * Entity name resolution.
- *
- * Rule order (first hit wins):
- *   1. exact       - `name = ?` (UNIQUE index)
- *   2. normalized  - trailing `- : ; . , ! ?` / spaces stripped, ASCII case-insensitive
- *   3. alias       - `entity_aliases`, set by rename/merge or `add_aliases`
- *   4. ending      - differs only by a known ending ('s, ’s, ', s, es, en, n)   [heuristic]
- *   5. fuzzy       - small edit distance on long single-token names         [heuristic]
- *
- * Heuristic rules (4, 5) only run when `heuristics: true` (automatic extraction).
- * Manual tools only use 1-3, so a user can always create "Windows" next to "Window".
- *
- * Thresholds were chosen against a scan of a real 4k-entity database; see the
- * "Entity matching" section in the README.
+ * Entity name resolution. First hit wins:
+ *   1. exact, 2. normalized (case/trailing punctuation), 3. alias,
+ *   4. ending ('s, s, es, en, n), 5. fuzzy (long single-token names).
+ * Rules 4-5 only run with `heuristics: true` (automatic extraction); manual tools
+ * use 1-3, so "Windows" can always exist next to "Window". See README "Entity matching".
  */
 
-/** Characters stripped from the end of a name before comparing. Keep in sync with NORM_EXPR. */
 const NORM_TRAILING = /[-:;.,!? ]+$/;
-/** SQL expression for the normalized name. MUST be byte-identical to the index definition. */
+/** Must stay byte-identical to the index definition (and match NORM_TRAILING). */
 export const NORM_EXPR = "rtrim(name, '-:;.,!? ')";
 export const NORM_INDEX_SQL =
     `CREATE INDEX IF NOT EXISTS idx_entities_name_norm ON entities(${NORM_EXPR} COLLATE NOCASE)`;
 
-/** Ending rule: minimum base length (acronyms like "API" may use 3 with a lowercase "s"). */
 export const ENDING_MIN_BASE = 4;
-export const ENDING_MIN_ACRONYM_BASE = 3;
+export const ENDING_MIN_ACRONYM_BASE = 3; // API/APIs, lowercase "s" only
 const ENDINGS = ["'s", "’s", "'", "es", "en", "s", "n"];
-/** Endings that are too ambiguous (List/Listen, Date/Daten) unless both types are equal. */
+/** Ambiguous (List/Listen, Date/Daten): only with equal types. */
 const STRICT_TYPE_ENDINGS = new Set(["en", "n"]);
 
-/** Fuzzy rule: shorter name < 7 chars -> exact only, 7-10 -> 1 edit, >= 11 -> 2 edits. */
+/** Shorter name < 7 chars: no fuzzy; 7-10: 1 edit; >= 11: 2 edits. */
 export const FUZZY_ONE_EDIT_MIN_LEN = 7;
 export const FUZZY_TWO_EDIT_MIN_LEN = 11;
 export const FUZZY_PREFIX_LEN = 3;
-/** Names containing any of these are phrases or identifiers (`lo_buffer`/`hi_buffer`): never fuzzy. */
+/** Phrases and identifiers (`lo_buffer`/`hi_buffer`) are never fuzzy-matched. */
 const NOT_SINGLE_TOKEN = /[\s_:/.\d]/;
 const FUZZY_EXCLUDED_TYPES = new Set(["person"]);
 
@@ -54,11 +43,9 @@ export interface ResolvedEntity extends EntityRow {
 }
 
 export interface ResolveOptions {
-    /** Type of the incoming mention; used by the heuristic rules. */
     type?: string | null;
     /** Enable the ending and fuzzy rules (automatic extraction only). */
     heuristics?: boolean;
-    /** Ignore this entity id (used when checking rename targets). */
     excludeId?: string;
 }
 
@@ -78,11 +65,7 @@ export function isFuzzyEnabled(): boolean {
 
 const isUnknownType = (t: string | null | undefined) =>
     !t || !t.trim() || t.trim().toLowerCase() === 'unknown';
-/**
- * Generic fallback types the NLP extractor assigns to anything it cannot classify
- * (a possessive "Kepler's" or genitive "Keplers" usually comes out as Concept even
- * when "Kepler" is a Person). Treated like Unknown by typesCompatible only.
- */
+/** NLP fallback types ("Keplers" comes out as Concept); like Unknown in typesCompatible only. */
 const WEAK_TYPES = new Set(['concept', 'entity']);
 const isWeakType = (t: string | null | undefined) =>
     isUnknownType(t) || WEAK_TYPES.has(t!.trim().toLowerCase());
@@ -255,18 +238,11 @@ export function resolveEntity(db: Database, name: string, opts: ResolveOptions =
     return resolveByEnding(db, key, opts) ?? resolveByFuzzy(db, key, opts);
 }
 
-// ---------------------------------------------------------------------------
-// Aliases
-// ---------------------------------------------------------------------------
-
 export type AliasResult =
     | { status: 'added' | 'exists' | 'self' }
     | { status: 'conflict'; owner: string };
 
-/**
- * Map `alias` to `entityId`. Rejects aliases that name another entity or belong to
- * another entity's alias, unless `takeOver` is set (merge) - entity names are never taken over.
- */
+/** Rejects another entity's name, and its aliases unless `takeOver` (merge). */
 export function addAlias(db: Database, entityId: string, alias: string, takeOver = false): AliasResult {
     const entity = db.prepare('SELECT name FROM entities WHERE id = ?').get(entityId) as { name: string } | undefined;
     if (!entity) throw new Error(`Entity ${entityId} not found`);
@@ -303,15 +279,9 @@ export function listAliases(db: Database, entityId: string): string[] {
         .all(entityId) as { alias: string }[]).map((r) => r.alias);
 }
 
-// ---------------------------------------------------------------------------
-// Merge
-// ---------------------------------------------------------------------------
-
 /**
- * Merge `sourceId` into `targetId`. Must run inside a transaction.
- *
- * ON DELETE CASCADE fires immediately (defer_foreign_keys only defers checks), so every
- * dependent row is moved BEFORE the source entity is deleted.
+ * Merge `sourceId` into `targetId` inside a transaction. Cascades fire immediately
+ * (defer_foreign_keys only defers checks), so dependents move before the source is deleted.
  */
 export function mergeEntities(db: Database, sourceId: string, targetId: string): { relationsMoved: number } {
     const source = db.prepare('SELECT rowid, * FROM entities WHERE id = ?').get(sourceId) as any;
@@ -395,7 +365,6 @@ export function mergeEntities(db: Database, sourceId: string, targetId: string):
     try { db.prepare('DELETE FROM vec_entities WHERE rowid = ?').run(source.rowid); } catch { /* no vector table */ }
     db.prepare('DELETE FROM entities WHERE id = ?').run(sourceId);
 
-    // The source name now points at the target (after delete, so it is no longer an entity name).
     addAlias(db, targetId, S, true);
 
     return { relationsMoved };

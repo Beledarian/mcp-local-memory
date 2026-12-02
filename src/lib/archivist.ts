@@ -147,9 +147,7 @@ export class NlpArchivist implements Archivist {
              if (cleanName.length < 2) continue;
 
              try {
-                // Exact / normalized / alias, then the ending and fuzzy rules
-                // (see entity_resolution.ts). No raw Levenshtein <= 2: it linked
-                // memories to unrelated entities ("GCP" -> "Gap", "Tex" -> "Team").
+                // See entity_resolution.ts (no raw Levenshtein: it linked "GCP" -> "Gap").
                 let existing: { id: string; name: string } | undefined =
                     resolveEntity(this.db, cleanName, { type: e.type, heuristics: true });
 

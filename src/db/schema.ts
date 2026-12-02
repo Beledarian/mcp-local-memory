@@ -382,8 +382,7 @@ export function initSchema(db: Database) {
       ON memory_relations(source, target, relation);
   `);
 
-  // Entity name resolution (additive, idempotent): user-defined / rename aliases and
-  // an expression index for normalized, case-insensitive lookups. See entity_resolution.ts.
+  // Entity aliases + normalized-name index (additive, idempotent). See entity_resolution.ts.
   db.exec(`
     CREATE TABLE IF NOT EXISTS entity_aliases (
       alias TEXT NOT NULL PRIMARY KEY COLLATE NOCASE,

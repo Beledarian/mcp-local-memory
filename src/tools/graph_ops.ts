@@ -14,8 +14,7 @@ export async function handleCreateEntity(db: Database, args: any, embedder?: any
     const type = args?.type as string;
     const observations = (args?.observations as string[]) || [];
 
-    // Manual creation only uses the safe rules (exact, normalized, alias); no
-    // ending/fuzzy guessing, so "Windows" can always exist next to "Window".
+    // Manual: exact/normalized/alias only, no ending/fuzzy guessing.
     let existing = findEntity(db, name) as any;
     
     let entityId = existing?.id;
@@ -194,8 +193,7 @@ export async function handleUpdateEntity(db: Database, args: any, embedder?: any
         return { content: [{ type: "text", text: "No changes requested." }] };
     }
 
-    // Is the new name already taken by another entity (by name, normalized name or alias)?
-    // Only the safe rules are used here, never the ending/fuzzy heuristics.
+    // Taken by another entity (name, normalized name or alias)? No heuristics here.
     const clash = renaming ? findEntity(db, newName!, { excludeId: entity.id }) : undefined;
     if (clash && !merge) {
         const via = clash.rule === 'alias' ? ` (via alias '${newName}')` : '';
