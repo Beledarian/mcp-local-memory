@@ -72,7 +72,7 @@ export function startSseServer(
       res.end(JSON.stringify({
         status: 'ok',
         service: 'mcp-local-memory',
-        version: '2.1.1',
+        version: '2.2.0',
         activeSessions: legacySessions.size + streamableSessions.size,
         legacySessions: legacySessions.size,
         streamableSessions: streamableSessions.size,

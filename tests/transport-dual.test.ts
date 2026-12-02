@@ -7,7 +7,7 @@ import { startSseServer } from '../src/server/sse.js';
 
 function createDummyServer(): Server {
   const server = new Server(
-    { name: 'mcp-local-memory-test', version: '2.1.1' },
+    { name: 'mcp-local-memory-test', version: '2.2.0' },
     {
       capabilities: {
         tools: {},
@@ -48,7 +48,7 @@ test('Dual Transport Server supports Streamable HTTP, Legacy SSE, Health, and Au
     const healthData = (await healthRes.json()) as any;
     assert.equal(healthData.status, 'ok');
     assert.equal(healthData.service, 'mcp-local-memory');
-    assert.equal(healthData.version, '2.1.1');
+    assert.equal(healthData.version, '2.2.0');
     assert.equal(healthData.activeSessions, 0);
 
     // 2. Auth rejection on MCP endpoints
