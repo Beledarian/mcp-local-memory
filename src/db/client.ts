@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import os from 'os';
 import fs from 'fs-extra';
 import { createHash } from 'crypto';
+import { levenshtein } from '../lib/entity_resolution.js';
 
 // Load the database file. If allowed, we should put it in a persistent location.
 // Default to ~/.memory/memory.db
@@ -16,25 +17,6 @@ const BUNDLED_WINDOWS_ARM64_VEC = fileURLToPath(
 );
 const BUNDLED_WINDOWS_ARM64_VEC_SHA256 =
   '995e679c4098d5e266719637c86a85bead623bf9850f4b250c6180593047723c';
-
-function levenshtein(a: string, b: string): number {
-  if (a.length < b.length) [a, b] = [b, a];
-  if (b.length === 0) return a.length;
-  
-  let prevRow = Array.from({ length: b.length + 1 }, (_, i) => i);
-  
-  for (let i = 0; i < a.length; i++) {
-    const currRow = [i + 1];
-    for (let j = 0; j < b.length; j++) {
-      const insertions = prevRow[j + 1] + 1;
-      const deletions = currRow[j] + 1;
-      const substitutions = prevRow[j] + (a[i] === b[j] ? 0 : 1);
-      currRow.push(Math.min(insertions, deletions, substitutions));
-    }
-    prevRow = currRow;
-  }
-  return prevRow[b.length];
-}
 
 export function getDb(customPath?: string) {
   const dbPath = customPath || RESOLVED_DB_PATH;
@@ -47,8 +29,10 @@ export function getDb(customPath?: string) {
   }
 
   const db = new Database(dbPath);
-  
-  // Register custom functions
+  // Enforce FKs on every connection (the worker never runs initSchema, which also sets this).
+  db.pragma('foreign_keys = ON');
+
+  // SQL levenshtein() is no longer used internally; kept for extensions/older queries.
   db.function('levenshtein', (a: any, b: any) => levenshtein(String(a), String(b)));
   // Load sqlite-vec extension. Upstream does not publish a Windows ARM64 npm
   // binary, so that platform uses the verified upstream build bundled here.

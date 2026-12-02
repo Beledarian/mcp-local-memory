@@ -137,5 +137,8 @@ export const DeleteEntityArgsSchema = z.object({
 export const UpdateEntityArgsSchema = z.object({
     current_name: z.string(),
     new_name: z.string().optional(),
-    new_type: z.string().optional()
+    new_type: z.string().optional(),
+    merge: z.boolean().optional(),
+    add_aliases: z.array(z.string()).optional(),
+    remove_aliases: z.array(z.string()).optional()
 });

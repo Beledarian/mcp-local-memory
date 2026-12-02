@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Entity aliases: `update_entity` keeps the old name as an alias on rename, accepts
+  `merge: true` to merge an entity into an existing one (observations, relations,
+  memory links and aliases move over), and `add_aliases` / `remove_aliases` for
+  names no rule can catch (`k8s` → `Kubernetes`). New additive `entity_aliases` table.
+- Rule-based entity matching for automatic extraction: normalized names (case,
+  trailing punctuation), an ending rule for possessive, genitive and plural forms
+  (`Kepler's`, `Keplers`, `Klausuren`), and a restricted typo rule for long
+  single-word names of the same type (`ENTITY_FUZZY_MATCH=0` disables it).
+  See [Entity matching](README.md#entity-matching).
+
+### Fixed
+
+- Entity matching no longer merges unrelated short names (`AWS` → `Age`,
+  `GCP` → `Gap`); replaces the unrestricted Levenshtein ≤ 2 match (PR #11 by @tabuto).
+- Renaming an entity whose relations are linked to memories no longer fails with
+  `FOREIGN KEY constraint failed` (PR #11 by @tabuto).
+- `create_relation` and both archivists link relations to the matched entity
+  instead of creating case or variant duplicates, and skip self-relations.
+- The worker database connection now enforces foreign keys.
+
+### Changed
+
+- Normalized entity lookups use an expression index (`idx_entities_name_norm`)
+  instead of scanning all entities.
+
 ## [2.1.1] - 2026-09-14
 
 ### Fixed

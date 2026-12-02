@@ -120,6 +120,7 @@ Configure your remote MCP client (`mcp_config.json`):
 | `MEMORY_MIN_RELEVANCE` | `0.55` | Minimum relevance required before a candidate can be returned. |
 | `MEMORY_RECALL_FAMILIARITY_MAX_BOOST` | `0.03` | Maximum temporary familiarity contribution; `0` disables future recording and scoring but does not purge existing rows. |
 | `MEMORY_RECALL_FAMILIARITY_WINDOW_DAYS` | `30` | Recent exposure window. |
+| `ENTITY_FUZZY_MATCH` | `1` | Typo matching for automatically extracted entity names (see [entity matching](#entity-matching)); `0` disables it. |
 | `USE_WORKER` | `false` | Run archivist processing in a worker while retaining durable acknowledgement. |
 | `EXTENSIONS_PATH` | unset | Directory containing opt-in JavaScript extensions. |
 
@@ -168,11 +169,42 @@ Free-form memories and structured knowledge complement each other:
   configured Ollama endpoint, or `passive` for manual graph maintenance.
 - **Graph exploration** can return an overview or a centered one- or two-hop
   neighborhood with entity observations, relations, and related memories.
-- **Graph maintenance** supports renaming or deleting entities, removing exact
-  observations, and deleting individual relations. Entity renames update
-  connected relations.
+- **Graph maintenance** supports renaming, merging, or deleting entities,
+  managing aliases, removing exact observations, and deleting individual
+  relations. Entity renames update connected relations.
 - **Clustering** groups semantically related memories and entities into topic
   overviews when embeddings are available.
+
+### Entity matching
+
+When a name is mentioned again, it is matched to an existing entity in this
+order (first hit wins):
+
+1. **Exact name.**
+2. **Normalized name**: case-insensitive, trailing `- : ; . , ! ?` ignored
+   (`credential-` = `credential`, `Yahoo` = `Yahoo!`). Names are stored as given.
+3. **Alias**: names recorded by a rename or merge, or added with `add_aliases`
+   (`k8s` → `Kubernetes`). Your own decisions win over the rules below.
+4. **Ending rule** *(automatic extraction only)*: names that differ by one
+   ending `'s ’s ' s es en n` (Kepler = Keplers = Kepler's, Klausur = Klausuren).
+   The base needs 4+ letters; acronyms only take a lowercase `s` (API = APIs,
+   but HTTP ≠ HTTPS). Types must be compatible (`Unknown`, `Concept` and
+   `Entity` count as generic); `n`/`en` need equal types.
+5. **Fuzzy rule** *(automatic extraction only; `ENTITY_FUZZY_MATCH=0` disables
+   it)*: single-word names of the same type (never `Person`) that share their
+   first three letters; 1 edit allowed from 7 letters, 2 edits from 11
+   (Postgres = Postgras).
+
+Manual `create_entity` and `create_relation` only use rules 1–3, so they never
+merge on a guess. If a merge is wrong or missing, fix it with `update_entity`:
+
+- `new_name` renames and keeps the old name as an alias;
+- `new_name` + `merge: true` merges into an existing entity (observations,
+  relations and memory links move over; the old name becomes an alias);
+- `add_aliases` / `remove_aliases` manage alternative names.
+
+The rules apply to new mentions only; existing duplicates stay until merged.
+Case-insensitive matching folds ASCII letters only (`Über` ≠ `über`).
 
 Use `recall` for ranked free-form retrieval and `read_graph` when connections
 between named concepts matter. They are complementary views of the same local
