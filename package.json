@@ -34,6 +34,7 @@
     "vendor/sqlite-vec/LICENSE-APACHE",
     "vendor/sqlite-vec/windows-arm64/vec0.dll",
     "scripts/normalize-importance.mjs",
+    "scripts/reembed.mjs",
     "scripts/smoke-live-mcp.mjs",
     "scripts/build-sqlite-vec-windows-arm64.ps1",
     "extensions/soul_maintenance.js",
@@ -58,6 +59,7 @@
     "test:cli": "tsx scripts/verify_cli.ts",
     "audit:recall": "tsx scripts/verify_recall.ts",
     "normalize:importance": "node scripts/normalize-importance.mjs",
+    "reembed": "node scripts/reembed.mjs",
     "smoke:mcp": "node scripts/smoke-live-mcp.mjs",
     "prepack": "npm run build && npm test"
   },

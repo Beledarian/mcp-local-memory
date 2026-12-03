@@ -11,7 +11,8 @@ import { v4 as uuidv4 } from "uuid";
 import fs from "fs-extra";
 import { getDb, RESOLVED_DB_PATH } from "./db/client.js";
 import { initSchema } from "./db/schema.js";
-import { getEmbedder } from "./lib/embeddings.js";
+import { getEmbedder, getEmbeddingConfig } from "./lib/embeddings.js";
+import { checkEmbeddingModel, embeddingMismatchWarning } from "./lib/embedding_metadata.js";
 import * as chrono from 'chrono-node';
 import {
   CREATE_ENTITY_TOOL,
@@ -79,6 +80,13 @@ console.error(`[Server] Database initialized at: ${RESOLVED_DB_PATH}`);
 db.function('ranked_score', scoreVectorRecall);
 
 initSchema(db);
+
+if (process.env.TEST_MODE !== 'true') {
+  const embeddingStatus = checkEmbeddingModel(db, getEmbeddingConfig().model);
+  if (embeddingStatus.status === 'mismatch') {
+    console.error(embeddingMismatchWarning(embeddingStatus, RESOLVED_DB_PATH));
+  }
+}
 
 const embedder = getEmbedder();
 const archivist = getArchivist(db, async (text) => {

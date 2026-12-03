@@ -1,5 +1,6 @@
 import { Database } from 'better-sqlite3';
 import { NORM_INDEX_SQL } from '../lib/entity_resolution.js';
+import { ensureEmbeddingMetadataTable } from '../lib/embedding_metadata.js';
 
 export function initSchema(db: Database) {
   db.pragma('foreign_keys = ON');
@@ -169,7 +170,9 @@ export function initSchema(db: Database) {
   }
 
   // Create vector table (Memory Embeddings)
-  // Note: dimension is hardcoded to 384 (all-MiniLM-L6-v2) 
+  // Note: dimension is fixed to 384 (EMBEDDING_DIMENSIONS); EMBEDDING_MODEL must match it.
+  // embedding_metadata records which model produced the stored vectors.
+  ensureEmbeddingMetadataTable(db);
   try {
     db.exec(`
       CREATE VIRTUAL TABLE IF NOT EXISTS vec_items USING vec0(

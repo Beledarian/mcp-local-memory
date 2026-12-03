@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Configurable embedding model: `EMBEDDING_MODEL` (any 384-dimensional
+  `transformers.js` model, e.g. `Xenova/paraphrase-multilingual-MiniLM-L12-v2`
+  for non-English memories), `EMBEDDING_DTYPE` and `EMBEDDING_CACHE_DIR`.
+  Defaults are unchanged.
+- A model with the wrong vector size fails with an explicit error.
+- New additive `embedding_metadata` table records which model produced the
+  stored vectors; the server warns at startup when `EMBEDDING_MODEL` differs.
+- `npm run reembed`: dry-run by default, `--apply` requires a new backup path;
+  recomputes all memory and entity vectors and swaps them in one transaction.
+  See [Changing the embedding model](docs/extended-guide.md#changing-the-embedding-model).
+
 ## [2.2.0] - 2026-12-02
 
 ### Added
