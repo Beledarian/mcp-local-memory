@@ -604,7 +604,7 @@ async function main() {
       for (const r of missingVecRows) {
         const vec = await embedder.embed(r.content);
         backfilledEmbeddings.push({
-          rowid: r.rowid,
+          id: r.id,
           buf: Buffer.from(new Float32Array(vec).buffer),
         });
       }
@@ -620,9 +620,11 @@ async function main() {
       }
 
       if (backfilledEmbeddings.length > 0) {
-        const insVec = db.prepare('INSERT OR REPLACE INTO vec_items (rowid, embedding) VALUES (?, ?)');
+        const insVec = db.prepare(
+          'INSERT INTO vec_items (rowid, embedding) SELECT rowid, ? FROM memories WHERE id = ?',
+        );
         for (const b of backfilledEmbeddings) {
-          insVec.run(b.rowid, b.buf);
+          insVec.run(b.buf, b.id);
         }
       }
 
@@ -632,10 +634,10 @@ async function main() {
       }
 
       // Delete vec_entities BEFORE deleting entities (no FK cascade on vec0 virtual table)
-      const delVecEnt = db.prepare('DELETE FROM vec_entities WHERE rowid = ?');
+      const delVecEnt = db.prepare('DELETE FROM vec_entities WHERE rowid = CAST(? AS INTEGER)');
       const delEnt = db.prepare('DELETE FROM entities WHERE id = ?');
       for (const e of junkEntities) {
-        delVecEnt.run(e.rowid);
+        delVecEnt.run(BigInt(e.rowid));
         delEnt.run(e.id);
       }
 
