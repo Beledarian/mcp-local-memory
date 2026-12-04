@@ -11,8 +11,9 @@ required cloud service.
 - **Shared across agents:** one SQLite database can serve Codex, Claude,
   desktop clients, IDE integrations, and custom MCP clients.
 - **Hybrid recall:** when `sqlite-vec` is available, local
-  `all-MiniLM-L6-v2` embeddings and FTS5 keyword evidence are merged. FTS
-  remains available as the explicit fallback.
+  embeddings (`all-MiniLM-L6-v2` by default, or a multilingual model via
+  `EMBEDDING_MODEL`) and FTS5 keyword evidence are merged. FTS remains
+  available as the explicit fallback.
 - **Temporal recall:** search natural-language periods such as `last week` or
   `in 2025`, or pass an explicit ISO `startDate` and `endDate`.
 - **Adaptive ranking:** relevance, time-decayed importance, tags, and bounded
@@ -123,6 +124,7 @@ Configure your remote MCP client (`mcp_config.json`):
 | `ENTITY_FUZZY_MATCH` | `1` | Typo matching for automatically extracted entity names (see [entity matching](#entity-matching)); `0` disables it. |
 | `USE_WORKER` | `false` | Run archivist processing in a worker while retaining durable acknowledgement. |
 | `EXTENSIONS_PATH` | unset | Directory containing opt-in JavaScript extensions. |
+| `EMBEDDING_MODEL` | `Xenova/all-MiniLM-L6-v2` | Local embedding model; must produce 384-dimensional vectors. See [Changing the embedding model](docs/extended-guide.md#changing-the-embedding-model). |
 
 All scoring, context, archivist, task, and extension variables are documented
 in the [configuration reference](docs/extended-guide.md#configuration).

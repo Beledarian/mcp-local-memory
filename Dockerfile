@@ -17,6 +17,7 @@ RUN npm ci
 COPY src/ ./src/
 COPY vendor/ ./vendor/
 COPY extensions/ ./extensions/
+COPY scripts/reembed.mjs ./scripts/
 
 RUN npm run build
 

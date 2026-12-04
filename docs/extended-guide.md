@@ -23,7 +23,7 @@ A lightweight, privacy-first, "Zero-Docker" memory server for AI agents. This se
 ## Key Features
 
 -   **Hybrid Search**: Semantic (Vector) search + Keyword (FTS5) search.
--   **Local Embeddings**: Uses `transformers.js` (ONNX) to run `all-MiniLM-L6-v2` locally on your CPU.
+-   **Local Embeddings**: Uses `transformers.js` (ONNX) to run `all-MiniLM-L6-v2` locally on your CPU, or any 384-dimensional model set with `EMBEDDING_MODEL` (e.g. a multilingual one).
 -   **Knowledge Graph**: Structured `entities` and `relations` tables to link facts.
 -   **Advanced Graph Traversal**: Recursive queries to find "friends of friends" (Deep Graph).
 -   **Mixed Clustering**: "Gravity Center" clustering that groups relevant Memories and Entities together (#6.1).
@@ -160,6 +160,9 @@ Control the server behavior via environment variables:
 | `MEMORY_RECALL_FAMILIARITY_SATURATION` | Float `1..100` | `5` | Exposure count at which the bounded familiarity curve reaches about 63% of its maximum. |
 | `EXTRACT_COMPLEX_CONCEPTS` | `true`, `false` | `true` | Enable extraction of modifier+noun phrases (e.g., "optimized WGSL"). Set to `false` to disable. |
 | `CONTEXT_TODO_LIMIT` | Integer | `5` | Max pending todos shown in `memory://current-context`. |
+| `EMBEDDING_MODEL` | Hugging Face model id | `Xenova/all-MiniLM-L6-v2` | Local `transformers.js` feature-extraction model. Must produce 384-dimensional vectors. See [Changing the embedding model](#changing-the-embedding-model). |
+| `EMBEDDING_DTYPE` | `fp32`, `fp16`, `q8`, `q4`, ... | model default | Optional `transformers.js` weight precision for `EMBEDDING_MODEL`. |
+| `EMBEDDING_CACHE_DIR` | Path to directory | `transformers.js` default | Where downloaded models are cached; useful for a persistent Docker volume. |
 | `EMBEDDING_CONCURRENCY` | Integer | `5` | Max concurrent embedding operations for `remember_facts`. Higher values = faster batch processing but more CPU/memory usage. |
 | `EXTENSIONS_PATH` | Path to directory | (none) | Optional path to load custom tool extensions from external directory. Allows adding private/experimental tools without modifying the codebase. |
 
@@ -189,7 +192,7 @@ To enable AI-powered entity extraction, importance scoring, and auto-labeling,
 run [Ollama](https://ollama.com/) locally.
 
 The first semantic-search use may download the local
-`all-MiniLM-L6-v2` model if it is not already cached. Memory text and embeddings
+embedding model (`all-MiniLM-L6-v2` unless `EMBEDDING_MODEL` is set) if it is not already cached. Memory text and embeddings
 remain in the configured SQLite database. If `OLLAMA_URL` points at a remote
 host, `llm` strategy input is sent to that host.
 
@@ -266,6 +269,51 @@ The command verifies the SQLite backup before writing, normalizes stored
 importance to the chosen `0..1` baseline, clears legacy passive-access state,
 and preserves content, IDs, tags, embeddings, graph links, and existing
 `memory_feedback` audit rows.
+
+### Changing the Embedding Model
+
+The default `all-MiniLM-L6-v2` model is trained mostly on English text. For
+memories in other languages, a multilingual 384-dimensional model gives much
+better semantic recall, for example:
+
+```bash
+EMBEDDING_MODEL=Xenova/paraphrase-multilingual-MiniLM-L12-v2
+```
+
+- **Vector size and pooling.** The vector tables store 384-dimensional embeddings, so the
+  model must produce 384 values. A model with another size is rejected with an
+  explicit error on its first embedding instead of failing inside `sqlite-vec`.
+  Embeddings use normalized mean pooling without query/passage prefixes, so models
+  expecting custom prompts or pooling strategies may behave differently.
+- **Mismatch warning.** The database records which model produced its vectors
+  (`embedding_metadata` table; existing databases are attributed to the former
+  default model). If `EMBEDDING_MODEL` differs, the server logs a warning at
+  startup: vectors from different models are not comparable, so semantic recall
+  would silently degrade.
+- **Re-embedding.** Stop every process writing to the database, then preview
+  and apply with a new, explicit backup path:
+
+  ```bash
+  EMBEDDING_MODEL=Xenova/paraphrase-multilingual-MiniLM-L12-v2 \
+    npm run reembed -- --db ~/.memory/memory.db
+  EMBEDDING_MODEL=Xenova/paraphrase-multilingual-MiniLM-L12-v2 \
+    npm run reembed -- --db ~/.memory/memory.db \
+    --apply --backup ~/.memory/backups/memory-before-reembed.db
+  ```
+
+  The command (also available as `--model <id>`) verifies the backup, computes
+  every memory and entity vector first, then swaps them in a single
+  transaction and records the new model. It aborts without writing if the
+  model has the wrong size or the database changes while it runs. With Docker
+  Compose, stop the server and run it in a one-off container:
+  `docker compose stop mcp-memory && docker compose run --rm mcp-memory node scripts/reembed.mjs --db /data/memory.db`
+  (add `--apply --backup /data/backups/memory-before-reembed.db` once the preview looks right; set `EMBEDDING_CACHE_DIR=/data/models` so downloaded weights persist outside the ephemeral container).
+- **Relevance thresholds.** `MEMORY_MIN_RELEVANCE` and
+  `MEMORY_SEMANTIC_ONLY_MIN_RELEVANCE` are calibrated on the default model.
+  Other models have a different similarity distribution: in a small Italian
+  sample, `paraphrase-multilingual-MiniLM-L12-v2` needed
+  `MEMORY_SEMANTIC_ONLY_MIN_RELEVANCE=0.65` to return correct answers to longer
+  questions. Validate on your own data with `npm run audit:recall`.
 
 ### Official Extensions
 
