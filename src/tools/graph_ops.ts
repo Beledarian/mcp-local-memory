@@ -144,16 +144,17 @@ export function handleDeleteRelation(db: Database, args: any) {
 export function handleDeleteEntity(db: Database, args: any) {
     const name = args?.name as string;
     
-    const entity = db.prepare("SELECT id FROM entities WHERE name = ?").get(name) as any;
+    const entity = db.prepare("SELECT id, name FROM entities WHERE name = ?").get(name) as any;
     if (!entity) {
          return { content: [{ type: "text", text: `Entity '${name}' not found.` }], isError: true };
     }
+    const canonicalName = entity.name;
     
     const tx = db.transaction(() => {
         // 1. Delete observations
         db.prepare("DELETE FROM entity_observations WHERE entity_id = ?").run(entity.id);
-        // 2. Delete relations
-        db.prepare("DELETE FROM relations WHERE source = ? OR target = ?").run(name, name);
+        // 2. Delete relations (bind canonical name)
+        db.prepare("DELETE FROM relations WHERE source = ? OR target = ?").run(canonicalName, canonicalName);
         // 3. Delete vector embedding
         const rowid = db.prepare("SELECT rowid FROM entities WHERE id = ?").get(entity.id) as any;
         if (rowid) {

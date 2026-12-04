@@ -66,14 +66,19 @@ export const handleReadGraph = (db: Database, args: any) => {
              }
         }
         
-        // Fetch top 5 important memories related to center (simple FTS fallback)
-        relatedMemories = db.prepare(`
-            SELECT content, importance, tags 
-            FROM memories 
-            WHERE lifecycle_state = 'active'
-              AND id IN (SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?)
-            ORDER BY importance DESC LIMIT 5
-        `).all(`"${centerEntity.name}"`) as any[];
+        // Fetch top 5 important memories related to center (FTS with quote-escaping + rowid join)
+        try {
+            const escapedName = String(centerEntity.name).replaceAll('"', '""');
+            relatedMemories = db.prepare(`
+                SELECT content, importance, tags 
+                FROM memories 
+                WHERE lifecycle_state = 'active'
+                  AND rowid IN (SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?)
+                ORDER BY importance DESC LIMIT 5
+            `).all(`"${escapedName}"`) as any[];
+        } catch {
+            relatedMemories = [];
+        }
 
         if (relatedMemories.length === 0) {
              relatedMemories = db.prepare(`

@@ -79,6 +79,10 @@ export const RECALL_TOOL: any = {
       include_outdated: {
         type: "boolean",
         description: "If true, includes memories marked outdated or incorrect for history/audit searches. Default: false."
+      },
+      include_changelogs: {
+        type: "boolean",
+        description: "If true, includes expired routine change-log memories older than CHANGELOG_TTL_DAYS. Default: false."
       }
     },
     required: ["query"]

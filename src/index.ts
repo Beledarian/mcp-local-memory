@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { createRequire } from "node:module";
+import http from "node:http";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -45,7 +47,17 @@ import { loadExtensions } from "./lib/extensions.js";
 import * as core from './tools/core.js';
 import { scoreVectorRecall } from './lib/scoring.js';
 import * as schemas from "./tools/schemas.js";
+import { getEnabledToolSet, isToolEnabled } from "./tools/profiles.js";
 import { startSseServer } from "./server/sse.js";
+
+const require = createRequire(import.meta.url);
+const PKG_VERSION: string = (() => {
+  try {
+    return require("../package.json").version || "2.3.0";
+  } catch {
+    return "2.3.0";
+  }
+})();
 
 // Load extensions
 const EXTENSIONS_PATH = process.env.EXTENSIONS_PATH;
@@ -91,7 +103,7 @@ export function createServer(): Server {
   const server = new Server(
     {
       name: "mcp-local-memory",
-      version: "2.2.0",
+      version: PKG_VERSION,
     },
     {
       capabilities: {
@@ -160,17 +172,17 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
             ORDER BY created_at DESC
         `).all() as any[];
         
-        let output = "=== TASKS ===\\n\\n";
+        let output = "=== TASKS ===\n\n";
         
         // Global tasks
         if (globalTasks.length > 0) {
-            output += "Global Tasks:\\n";
+            output += "Global Tasks:\n";
             globalTasks.forEach((t: any) => {
                 const checkbox = t.status === 'complete' ? '[x]' : t.status === 'in-progress' ? '[/]' : '[ ]';
                 const section = t.section ? ` (${t.section})` : '';
-                output += `${checkbox} ${t.content}${section} (ID: ${t.id})\\n`;
+                output += `${checkbox} ${t.content}${section} (ID: ${t.id})\n`;
             });
-            output += "\\n";
+            output += "\n";
         }
         
         // If conversation_id specified, show that conversation's tasks
@@ -187,7 +199,7 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
                 `).all(conversationId) as any[];
                 
                 if (tasks.length > 0) {
-                    output += `Conversation: "${conversation.name || 'Unnamed'}" (ID: ${conversation.id})\\n`;
+                    output += `Conversation: "${conversation.name || 'Unnamed'}" (ID: ${conversation.id})\n`;
                     
                     // Group by section
                     const sections = new Map<string, any[]>();
@@ -200,19 +212,19 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
                     });
                     
                     sections.forEach((taskList, section) => {
-                        output += `  ${section}:\\n`;
+                        output += `  ${section}:\n`;
                         taskList.forEach(t => {
                             const checkbox = t.status === 'complete' ? '[x]' : t.status === 'in-progress' ? '[/]' : '[ ]';
-                            output += `    ${checkbox} ${t.content} (ID: ${t.id})\\n`;
+                            output += `    ${checkbox} ${t.content} (ID: ${t.id})\n`;
                         });
                     });
-                    output += "\\n";
+                    output += "\n";
                 }
             }
         }
         
         if (globalTasks.length === 0 && !conversationId) {
-            output += "No global tasks found.\\n";
+            output += "No global tasks found.\n";
         }
         
         return {
@@ -233,31 +245,31 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
         `).all() as any[];
         
         const completedTodos = db.prepare(`
-            SELECT id, content, completed_at FROM todos
-            WHERE status = 'complete'
-            ORDER BY completed_at DESC LIMIT 10
+            SELECT id, content, created_at FROM todos
+            WHERE status = 'completed'
+            ORDER BY created_at DESC LIMIT 10
         `).all() as any[];
         
-        let output = "=== TODOS ===\\n\\n";
+        let output = "=== TODOS ===\n\n";
         
-        output += `Pending (${pendingTodos.length}):\\n`;
+        output += `Pending (${pendingTodos.length}):\n`;
         if (pendingTodos.length > 0) {
             pendingTodos.forEach((t: any) => {
                 const dueStr = t.due_date ? ` (Due: ${t.due_date})` : '';
-                output += `[ ] ${t.content}${dueStr} (ID: ${t.id})\\n`;
+                output += `[ ] ${t.content}${dueStr} (ID: ${t.id})\n`;
             });
         } else {
-            output += "No pending todos.\\n";
+            output += "No pending todos.\n";
         }
-        output += "\\n";
+        output += "\n";
         
-        output += `Completed (${completedTodos.length}):\\n`;
+        output += `Completed (${completedTodos.length}):\n`;
         if (completedTodos.length > 0) {
             completedTodos.forEach((t: any) => {
-                output += `[x] ${t.content} (ID: ${t.id})\\n`;
+                output += `[x] ${t.content} (ID: ${t.id})\n`;
             });
         } else {
-            output += "No completed todos.\\n";
+            output += "No completed todos.\n";
         }
         
         return {
@@ -271,9 +283,9 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
         throw new Error(`Resource not found: ${uri}`);
 });
 
-// List available tools
+// List available tools (filtered by MCP_TOOL_PROFILE & ENABLE_*_TOOL overrides)
 server.setRequestHandler(ListToolsRequestSchema, async () => {
-  const tools = [
+  const allBuiltinTools = [
     REMEMBER_FACT_TOOL,
     RECALL_TOOL,
     REINFORCE_MEMORY_TOOL,
@@ -285,6 +297,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     READ_GRAPH_TOOL,
     REMEMBER_FACTS_TOOL,
     CLUSTER_MEMORIES_TOOL,
+    CONSOLIDATE_CONTEXT_TOOL,
     DELETE_OBSERVATION_TOOL,
     ADD_TODO_TOOL,
     COMPLETE_TODO_TOOL,
@@ -310,14 +323,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     }
   ];
 
+  const enabledTools = getEnabledToolSet();
+  const tools = allBuiltinTools.filter((t) => enabledTools.has(t.name));
+
   // Add extensions
   for (const ext of extensions) {
     tools.push(ext.tool);
-  }
-
-  // consolidate_context is opt-in via environment variable
-  if (process.env.ENABLE_CONSOLIDATE_TOOL === 'true') {
-    tools.push(CONSOLIDATE_CONTEXT_TOOL);
   }
 
   return { tools };
@@ -356,6 +367,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: rawArgs } = request.params;
 
   try {
+    if (toolSchemas[name] && !isToolEnabled(name)) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: `Tool '${name}' is disabled by active MCP_TOOL_PROFILE.` }]
+      };
+    }
+
     let args: any = rawArgs;
 
     // Validate with Zod
@@ -446,7 +464,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "complete_todo": {
-        return taskHandlers.handleCompleteTodo(db, args as any);
+        return await taskHandlers.handleCompleteTodo(db, args as any, embedder, archivist);
       }
 
       case "list_todos": {
@@ -543,19 +561,21 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
 function parseCliArgs() {
   const args = process.argv.slice(2);
-  let isSse = process.env.MCP_TRANSPORT === 'sse';
+  let transportMode = (process.env.MCP_TRANSPORT || 'stdio').trim().toLowerCase();
   let port = Number(process.env.PORT) || Number(process.env.MCP_PORT) || 8320;
   let host = process.env.HOST || '0.0.0.0';
-  let token: string | null = process.env.MCP_AUTH_TOKEN || process.env.AUTH_TOKEN || null;
+  let token: string | undefined = undefined;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--sse') {
-      isSse = true;
+      transportMode = 'sse';
+    } else if (arg === '--http' || arg === '--streamable-http') {
+      transportMode = 'http';
     } else if (arg === '--transport' && args[i + 1]) {
-      if (args[++i] === 'sse') isSse = true;
+      transportMode = args[++i].trim().toLowerCase();
     } else if (arg.startsWith('--transport=')) {
-      if (arg.split('=')[1] === 'sse') isSse = true;
+      transportMode = arg.split('=')[1].trim().toLowerCase();
     } else if (arg === '--port' && args[i + 1]) {
       port = Number(args[++i]);
     } else if (arg.startsWith('--port=')) {
@@ -571,7 +591,47 @@ function parseCliArgs() {
     }
   }
 
-  return { isSse, port, host, token };
+  const isHttp = transportMode === 'http' || transportMode === 'streamable-http' || transportMode === 'sse';
+  const legacySseFromCli = transportMode === 'sse' ? true : undefined;
+  return { isHttp, legacySseFromCli, port, host, token };
+}
+
+function installGracefulShutdown(httpServer?: http.Server) {
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.error(`[Server] Received ${signal}, shutting down cleanly...`);
+
+    const finalize = () => {
+      try {
+        db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch (err: any) {
+        console.error('[Server] WAL checkpoint warning:', err?.message || err);
+      }
+      try {
+        db.close();
+      } catch {}
+      process.exit(0);
+    };
+
+    if (httpServer) {
+      const forceTimer = setTimeout(finalize, 2000);
+      forceTimer.unref();
+      // Close idle/keep-alive and open SSE sockets immediately so httpServer.close() fires fast
+      (httpServer as any).closeIdleConnections?.();
+      httpServer.close(() => {
+        clearTimeout(forceTimer);
+        finalize();
+      });
+      (httpServer as any).closeAllConnections?.();
+    } else {
+      finalize();
+    }
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 async function run() {
@@ -579,24 +639,42 @@ async function run() {
   for (const ext of extensions) {
       if (ext.init) {
           try {
-              // console.error(`[Server] Running init hook for ${ext.tool.name}...`);
               await ext.init(db);
-              // console.error(`[Server] Init hook complete for ${ext.tool.name}`);
           } catch (err: any) {
               console.error(`[Server] Init hook failed for ${ext.tool.name}:`, err.message);
           }
       }
   }
 
-  const { isSse, port, host, token } = parseCliArgs();
+  // Prune expired taskless conversations on startup and every 24h (CONVERSATION_TTL_DAYS, default 7)
+  const prunedStartup = taskHandlers.pruneUnusedConversations(db);
+  if (prunedStartup > 0) {
+    console.error(`[Server] Pruned ${prunedStartup} expired unused conversation(s).`);
+  }
+  const convPruneTimer = setInterval(() => {
+    const pruned = taskHandlers.pruneUnusedConversations(db);
+    if (pruned > 0) {
+      console.error(`[Server] Pruned ${pruned} expired unused conversation(s).`);
+    }
+  }, 24 * 60 * 60 * 1000);
+  convPruneTimer.unref();
 
-  if (isSse) {
-    startSseServer(createServer, { port, host, token });
+  const { isHttp, legacySseFromCli, port, host, token } = parseCliArgs();
+
+  if (isHttp) {
+    const serverOpts: any = { port, host };
+    if (token !== undefined) serverOpts.token = token;
+    if (legacySseFromCli !== undefined && process.env.MCP_ENABLE_LEGACY_SSE === undefined) {
+      serverOpts.enableLegacySse = legacySseFromCli;
+    }
+    const httpServer = startSseServer(createServer, serverOpts);
+    installGracefulShutdown(httpServer);
   } else {
     // Default stdio transport (100% backward compatible for standard MCP clients)
     const server = createServer();
     const transport = new StdioServerTransport();
     await server.connect(transport);
+    installGracefulShutdown();
   }
 }
 

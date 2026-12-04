@@ -10,7 +10,9 @@ services:
       - "127.0.0.1:8320:8320"
     environment:
       - NODE_ENV=production
-      - MCP_TRANSPORT=sse
+      - MCP_TRANSPORT=http
+      - MCP_ENABLE_LEGACY_SSE=true
+      - MCP_TOOL_PROFILE=full
       - PORT=8320
       - HOST=0.0.0.0
       - MEMORY_DB_PATH=/data/memory.db
@@ -21,9 +23,19 @@ services:
       - CONTEXT_WINDOW_LIMIT=10000
       - ENABLE_PASSIVE_DECAY=true
       - MEMORY_CONSOLIDATION_FACTOR=1.0
-      - MEMORY_HALF_LIFE_WEEKS=4.0
-      - MEMORY_SEMANTIC_WEIGHT=0.7
+      - MEMORY_HALF_LIFE_WEEKS=52.0
+      - MEMORY_SEMANTIC_WEIGHT=0.9
       - TAG_MATCH_BOOST=0.15
+      - CHANGELOG_TTL_DAYS=30
+      - CONVERSATION_TTL_DAYS=7
+      - MEMORY_MAX_TAGS=8
+      - EXTRACT_COMPLEX_CONCEPTS=false
+      - EXTRACT_TRAIT_ADJECTIVES=false
       - USE_WORKER=false
+      # Optional hardened auth & host allowlist:
+      # - MCP_AUTH_MODE=required
+      # - MCP_AUTH_KEY_FILE=/run/secrets/kli-mcp/auth-key
+      # - MEMORY_MCP_ALLOWED_HOSTS=localhost:8320,127.0.0.1:8320
     volumes:
       - /home/beledarian/.memory:/data
+      # - /home/beledarian/.config/kli-mcp:/run/secrets/kli-mcp:ro

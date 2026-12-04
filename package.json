@@ -1,6 +1,6 @@
 {
   "name": "@beledarian/mcp-local-memory",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Local memory server for AI agents using SQLite and MCP",
   "license": "MIT",
   "repository": {
@@ -34,6 +34,7 @@
     "vendor/sqlite-vec/LICENSE-APACHE",
     "vendor/sqlite-vec/windows-arm64/vec0.dll",
     "scripts/normalize-importance.mjs",
+    "scripts/retag-memories.mjs",
     "scripts/smoke-live-mcp.mjs",
     "scripts/build-sqlite-vec-windows-arm64.ps1",
     "extensions/soul_maintenance.js",

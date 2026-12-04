@@ -13,14 +13,22 @@ export class NoOpEmbedder implements EmbeddingProvider {
 
 export class LocalEmbedder implements EmbeddingProvider {
   private pipe: any;
+  private initPromise: Promise<void> | null = null;
 
   async init() {
-    if (!this.pipe) {
-      // quantized: true is the default, loads ~23MB model
-      // Dynamic import to avoid sharp dependency if not used or broken
-      const { pipeline } = await import('@huggingface/transformers');
-      this.pipe = await pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2');
+    if (this.pipe) return;
+    if (!this.initPromise) {
+      this.initPromise = (async () => {
+        // quantized: true is the default, loads ~23MB model
+        // Dynamic import to avoid sharp dependency if not used or broken
+        const { pipeline } = await import('@huggingface/transformers');
+        this.pipe = await pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2');
+      })().catch((err) => {
+        this.initPromise = null;
+        throw err;
+      });
     }
+    await this.initPromise;
   }
 
   async embed(text: string): Promise<number[]> {

@@ -29,8 +29,12 @@ export function getDb(customPath?: string) {
   }
 
   const db = new Database(dbPath);
-  // Enforce FKs on every connection (the worker never runs initSchema, which also sets this).
+  // Enforce FKs and contention/WAL pragmas on every connection.
   db.pragma('foreign_keys = ON');
+  db.pragma('busy_timeout = 5000');
+  if (dbPath !== ':memory:') {
+    db.pragma('journal_mode = WAL');
+  }
 
   // SQL levenshtein() is no longer used internally; kept for extensions/older queries.
   db.function('levenshtein', (a: any, b: any) => levenshtein(String(a), String(b)));

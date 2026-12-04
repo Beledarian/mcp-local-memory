@@ -184,10 +184,15 @@ Flags:
                 const tags = Array.isArray(args.tags) ? args.tags : (args.tags ? [args.tags] : []);
 
                 if (inputs.length === 1) {
-                    return await core.handleRememberFact(db, embedder, archivist, { text: inputs[0], tags });
-                } else {
-                    const facts = inputs.map((text: string) => ({ text, tags }));
+                    return await core.handleRememberFact(db, embedder, archivist, { text: String(inputs[0]), tags });
+                } else if (args.batch || inputs.every((s: any) => String(s).includes(' '))) {
+                    // Explicit --batch or multiple quoted multi-word facts
+                    const facts = inputs.map((text: string) => ({ text: String(text), tags }));
                     return await core.handleRememberFacts(db, embedder, archivist, { facts });
+                } else {
+                    // Unquoted sentence words: join into a single fact instead of creating N 1-word rows
+                    const combined = inputs.map((s: any) => String(s)).join(' ');
+                    return await core.handleRememberFact(db, embedder, archivist, { text: combined, tags });
                 }
             }
 
@@ -280,7 +285,7 @@ Flags:
                     const resolvedId = resolveTaskOrTodoId(db, 'todos', selector);
                     if (!resolvedId) return { content: [{ type: "text", text: `Todo "${selector}" not found.` }], isError: true };
                     
-                    return taskHandlers.handleCompleteTodo(db, { id: resolvedId });
+                    return await taskHandlers.handleCompleteTodo(db, { id: resolvedId }, embedder, archivist);
                 }
                 return { content: [{ type: "text", text: "Unknown todo command. Try: add, list, done" }], isError: true };
             }

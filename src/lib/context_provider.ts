@@ -1,5 +1,6 @@
 
 import { Database } from 'better-sqlite3';
+import { isCleanEntityName } from './tag_normalizer.js';
 
 export interface ContextConfig {
     windowLimit: number; // in tokens
@@ -144,14 +145,17 @@ export const getCurrentContext = (db: Database, config: ContextConfig = getConfi
     }
 
     // === PROMINENT RELATIONS ===
+    // Prefer manual/recent relations between clean entities (PK makes COUNT(*) always 1)
     try {
-        const topRelations = db.prepare(`
-            SELECT source, relation, target, COUNT(*) as freq
+        const rawRelations = db.prepare(`
+            SELECT source, relation, target
             FROM relations
-            GROUP BY source, relation, target
-            ORDER BY freq DESC
-            LIMIT 10
+            ORDER BY COALESCE(auto_generated, 0) ASC, rowid DESC
+            LIMIT 50
         `).all() as any[];
+        const topRelations = rawRelations
+            .filter((r: any) => isCleanEntityName(r.source) && isCleanEntityName(r.target))
+            .slice(0, 10);
         
         if (topRelations.length > 0) {
             context += "Prominent Relations:\n";
@@ -213,12 +217,15 @@ export const getTurnContext = (db: Database, config: ContextConfig = getConfig()
     
     let topRelations: any[] = [];
     try {
-        topRelations = db.prepare(`
+        const rawRelations = db.prepare(`
             SELECT source, relation, target 
             FROM relations 
-            GROUP BY source, relation, target
-            ORDER BY COUNT(*) DESC LIMIT 10
+            ORDER BY COALESCE(auto_generated, 0) ASC, rowid DESC
+            LIMIT 50
         `).all() as any[];
+        topRelations = rawRelations
+            .filter((r: any) => isCleanEntityName(r.source) && isCleanEntityName(r.target))
+            .slice(0, 10);
     } catch(e) {
         // Ignore relation errors
     }

@@ -21,6 +21,7 @@ interface ClusterResult {
 // If we precompute norms, we save 2x SQRTs per distance check.
 // Distance = 1 - (dot / (normA * normB))
 const cosineDistance = (a: Float32Array, normA: number, b: Float32Array, normB: number): number => {
+    if (normA === 0 || normB === 0) return 1.0;
     let dot = 0;
     // Unrolled loop for slight boost (or just trust V8)
     const len = a.length;

@@ -10,6 +10,30 @@ import {
     rankRecallCandidates,
     tokenizeRecallQuery,
 } from "../lib/scoring.js";
+import {
+    getMaxTags,
+    isChangelogContent,
+    sanitizeTags,
+} from "../lib/tag_normalizer.js";
+
+function getChangelogTtlDays(env: NodeJS.ProcessEnv = process.env): number {
+    const raw = env.CHANGELOG_TTL_DAYS;
+    if (raw === undefined || raw === "") return 30;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) ? Math.max(0, parsed) : 30;
+}
+
+function buildChangelogTtlFilter(alias: string, ttlDays: number): { sql: string; params: any[] } {
+    const colPrefix = alias ? `${alias}.` : "";
+    return {
+        sql: ` AND NOT (` +
+            `(${colPrefix}tags IS NOT NULL AND json_valid(${colPrefix}tags) AND EXISTS (` +
+            `SELECT 1 FROM json_each(${colPrefix}tags) je WHERE lower(je.value) IN ('change-log', 'change_log')` +
+            `)) AND datetime(${colPrefix}created_at) < datetime('now', '-' || ? || ' days')` +
+            `)`,
+        params: [ttlDays],
+    };
+}
 
 interface Embedder {
     embed(text: string): Promise<number[]>;
@@ -151,7 +175,12 @@ export const handleRememberFact = async (
     args: any
 ) => {
     const text = args?.text as string;
-    const tags = (args?.tags as string[]) || [];
+    const maxTags = getMaxTags();
+    const tags = sanitizeTags((args?.tags as string[]) || [], maxTags);
+    if (isChangelogContent(text) && !tags.includes("change-log")) {
+        if (tags.length >= maxTags) tags[tags.length - 1] = "change-log";
+        else tags.push("change-log");
+    }
     const id = uuidv4();
     
     // 1. Insert text into DB immediately (FAST)
@@ -184,14 +213,20 @@ export const handleRememberFacts = async (
     args: any
 ) => {
     const facts = (args?.facts as any[]) || [];
+    const maxTags = getMaxTags();
     // Transactionally insert all source text first.
     const insertTx = db.transaction(() => {
         for (const f of facts) {
             const id = uuidv4();
             f.id = id; // Store for post-processing
+            const cleanTags = sanitizeTags(f.tags || [], maxTags);
+            if (isChangelogContent(f.text) && !cleanTags.includes("change-log")) {
+                if (cleanTags.length >= maxTags) cleanTags[cleanTags.length - 1] = "change-log";
+                else cleanTags.push("change-log");
+            }
             db.prepare(
                 `INSERT INTO memories (id, content, tags, last_accessed, importance) VALUES (?, ?, ?, CURRENT_TIMESTAMP, 0.5)`
-            ).run(id, f.text, JSON.stringify(f.tags || []));
+            ).run(id, f.text, JSON.stringify(cleanTags));
         }
     });
     insertTx();
@@ -249,6 +284,8 @@ export const handleRecall = async (
     const returnJson = (args?.json as boolean) || false;
     const showDebug = (args?.debug as boolean) || false;
     const includeOutdated = (args?.include_outdated as boolean) || false;
+    const includeChangelogs = (args?.include_changelogs as boolean) || false;
+    const changelogTtlDays = getChangelogTtlDays();
     
     let startDate: Date | null = args?.startDate ? new Date(args.startDate as string) : null;
     let endDate: Date | null = args?.endDate ? new Date(args.endDate as string) : null;
@@ -284,6 +321,8 @@ export const handleRecall = async (
 
     try {
         const candidateLimit = Math.min(200, Math.max(20, limit * 4));
+        const applyChangelogTtl =
+            changelogTtlDays > 0 && !includeOutdated && !includeChangelogs && !startDate && !endDate;
         const vectorResults: any[] = [];
         const keywordResults: any[] = [];
         let vectorFailure: string | null = null;
@@ -293,6 +332,9 @@ export const handleRecall = async (
 
         // Vector and FTS are independent candidate sources. A vector hit must
         // not suppress an exact keyword match.
+        // NOTE: Keep vec_distance_cosine + JOIN WHERE filtering before LIMIT so
+        // expired changelogs cannot starve KNN candidates (do NOT switch to
+        // un-prefiltered `vec0 MATCH ? AND k = ?`).
         if (queryTokens.length > 0) {
             try {
                 debugSteps.push(`Embedding query: "${relevanceQuery}"...`);
@@ -304,12 +346,17 @@ export const handleRecall = async (
                     : "WHERE m.lifecycle_state = 'active'";
                 const params: any[] = [Buffer.from(float32Embedding.buffer)];
 
+                if (applyChangelogTtl) {
+                    const ttl = buildChangelogTtlFilter("m", changelogTtlDays);
+                    whereClause += ttl.sql;
+                    params.push(...ttl.params);
+                }
                 if (startDate) {
-                    whereClause += " AND m.created_at >= ?";
+                    whereClause += " AND datetime(m.created_at) >= datetime(?)";
                     params.push(startDate.toISOString());
                 }
                 if (endDate) {
-                    whereClause += " AND m.created_at <= ?";
+                    whereClause += " AND datetime(m.created_at) <= datetime(?)";
                     params.push(endDate.toISOString());
                 }
 
@@ -359,12 +406,17 @@ export const handleRecall = async (
                         .join(" OR "),
                 ];
 
+                if (applyChangelogTtl) {
+                    const ttl = buildChangelogTtlFilter("memories", changelogTtlDays);
+                    ftsWhere += ttl.sql;
+                    ftsParams.push(...ttl.params);
+                }
                 if (startDate) {
-                    ftsWhere += " AND memories.created_at >= ?";
+                    ftsWhere += " AND datetime(memories.created_at) >= datetime(?)";
                     ftsParams.push(startDate.toISOString());
                 }
                 if (endDate) {
-                    ftsWhere += " AND memories.created_at <= ?";
+                    ftsWhere += " AND datetime(memories.created_at) <= datetime(?)";
                     ftsParams.push(endDate.toISOString());
                 }
                 ftsParams.push(candidateLimit);
@@ -399,12 +451,17 @@ export const handleRecall = async (
                     ? "WHERE 1=1"
                     : "WHERE lifecycle_state = 'active'";
                 const timeParams: any[] = [];
+                if (applyChangelogTtl) {
+                    const ttl = buildChangelogTtlFilter("", changelogTtlDays);
+                    timeWhere += ttl.sql;
+                    timeParams.push(...ttl.params);
+                }
                 if (startDate) {
-                    timeWhere += " AND created_at >= ?";
+                    timeWhere += " AND datetime(created_at) >= datetime(?)";
                     timeParams.push(startDate.toISOString());
                 }
                 if (endDate) {
-                    timeWhere += " AND created_at <= ?";
+                    timeWhere += " AND datetime(created_at) <= datetime(?)";
                     timeParams.push(endDate.toISOString());
                 }
                 timeParams.push(candidateLimit);

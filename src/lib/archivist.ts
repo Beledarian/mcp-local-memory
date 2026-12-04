@@ -6,6 +6,14 @@ import { Worker } from 'worker_threads';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { normalizeEntityName, resolveEntity } from './entity_resolution.js';
+import {
+  CANONICAL_RELATIONS,
+  extractFallbackTags,
+  getMaxTags,
+  isCleanEntityName,
+  sanitizeTags,
+  stripMarkdownAndPaths,
+} from './tag_normalizer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,7 +30,10 @@ export class CompositeArchivist implements Archivist {
     }
 
     async process(text: string, memoryId?: string): Promise<void> {
-        await Promise.all(this.archivists.map(a => a.process(text, memoryId)));
+        // Sequential execution prevents concurrent archivists racing on memories.tags
+        for (const archivist of this.archivists) {
+            await archivist.process(text, memoryId);
+        }
     }
 }
 
@@ -128,14 +139,15 @@ export class NlpArchivist implements Archivist {
             return;
         }
 
-        // 1. Tags Update
+        // 1. Tags Update (honor sanitized caller tags, enforce cap & changelog exemption)
         if (memoryId && tags.length > 0) {
             try {
                 const existing = this.db.prepare('SELECT tags FROM memories WHERE id = ?').get(memoryId) as any;
-                let currentTags = [];
+                let currentTags: string[] = [];
                 try { currentTags = JSON.parse(existing?.tags || '[]'); } catch (e) {}
-                const newTags = [...new Set([...currentTags, ...tags])];
-                this.db.prepare('UPDATE memories SET tags = ? WHERE id = ?').run(JSON.stringify(newTags), memoryId);
+                const cleanCurrent = sanitizeTags(currentTags, getMaxTags());
+                const merged = sanitizeTags([...cleanCurrent, ...tags], getMaxTags());
+                this.db.prepare('UPDATE memories SET tags = ? WHERE id = ?').run(JSON.stringify(merged), memoryId);
             } catch (err) {}
         }
 
@@ -219,7 +231,9 @@ export class NlpArchivist implements Archivist {
   }
 
   async process(text: string, memoryId?: string): Promise<void> {
-    const doc = nlp(text);
+    // Pre-strip markdown code blocks, URLs, and file paths so compromise never turns paths/code into entities.
+    const cleanText = stripMarkdownAndPaths(text);
+    const doc = nlp(cleanText);
     
     // --- Extraction Logic ---
     
@@ -228,12 +242,10 @@ export class NlpArchivist implements Archivist {
     const places = doc.places().out('array');
     const orgs = doc.organizations().out('array');
     
-    // 2. Custom Tech/Project detection
-    // Heuristic: Capitalized words that follow "Project", "Operation", or are known tech terms?
-    // User global rule: "WGSL", "SoA", "L1". These are often Nouns or Acronyms.
+    // 2. Acronyms (uppercase tech terms like WGSL, SQL, GPU)
     const acronyms = doc.terms().filter((t: any) => {
-        const text = typeof t.text === 'function' ? t.text() : (t.text || '');
-        return typeof text === 'string' && text.length > 1 && text === text.toUpperCase() && /^[A-Z0-9]+$/.test(text);
+        const tText = typeof t.text === 'function' ? t.text() : (t.text || '');
+        return typeof tText === 'string' && tText.length > 1 && tText.length <= 8 && tText === tText.toUpperCase() && /^[A-Z][A-Z0-9]+$/.test(tText);
     }).out('array');
     
     // Robust Project Detection
@@ -246,86 +258,74 @@ export class NlpArchivist implements Archivist {
         }
     }
     
-    // Fallback if Regex failed (sometimes spacing/encoding varies)
     if (projects.length === 0) {
         const fallback = doc.match('(project|operation|initiative) .').out('array');
-        // Filter to ensure TitleCase
         fallback.forEach((p: string) => {
             if (/[A-Z]/.test(p)) projects.push(p); 
         });
     }
     
     // 3. General Concepts (Capitalized Nouns)
-    // Capture things like "WorkerArchivist", "DbPath", "Strategies".
-    // Strategy: Filter for capitalized noun terms.
     const concepts = doc.match('#Noun')
         .not('#Pronoun')
         .terms().out('array')
-        .map((n: string) => n.replace(/[.,!?]$/, "")) // Remove trailing punctuation
-        .filter((n: string) => /^[A-Z][a-zA-Z0-9-]*$/.test(n)) // Allow CamelCase and hyphens
+        .map((n: string) => n.replace(/[.,!?]$/, ""))
+        .filter((n: string) => /^[A-Z][a-zA-Z0-9-]*$/.test(n))
         .filter((n: string) => n.length > 2 && !['The', 'This', 'That'].includes(n))
-        .filter((n: string) => !n.endsWith('-')); // Remove if ends with lone hyphen
+        .filter((n: string) => !n.endsWith('-'));
 
-    // 4. Complex Concepts (Modifiers + Capitalized Noun)
-    // Captures: "optimized WGSL", "perfectly written WGSL", "fast Code"
-    // Strategy: Look for modifier chains (Adj/Verb/Adverb) directly before a Capitalized Noun
-    // But exclude the main sentence verb by using a more targeted pattern
-    // OPT-OUT: Can be disabled via EXTRACT_COMPLEX_CONCEPTS=false
+    // 4. Complex Concepts (Opt-in only as of v2.3.0; default false to prevent phrase bloat)
     const complexConcepts: string[] = [];
-    const extractComplexConcepts = process.env.EXTRACT_COMPLEX_CONCEPTS !== 'false';
+    const extractComplexConcepts = process.env.EXTRACT_COMPLEX_CONCEPTS === 'true';
     
     if (extractComplexConcepts) {
-        // Pattern 1: #Verb #Noun (e.g., "optimized WGSL")
         doc.match('#Verb #Noun').forEach((match: any) => {
-            const text = typeof match.text === 'function' ? match.text() : match.text;
-            if (typeof text === 'string') {
-                const terms = text.split(' ');
+            const mText = typeof match.text === 'function' ? match.text() : match.text;
+            if (typeof mText === 'string') {
+                const terms = mText.split(' ');
                 const head = terms[terms.length - 1].replace(/[.,!?]$/, "");
                 if (/^[A-Z][a-zA-Z0-9-]*$/.test(head) && !head.endsWith('-') && terms.length > 1) {
-                    complexConcepts.push(text.replace(/[.,!?]$/, ""));
+                    complexConcepts.push(mText.replace(/[.,!?]$/, ""));
                 }
             }
         });
-        
-        // Pattern 2: #Adverb #Verb #Noun (e.g., "perfectly written WGSL")
         doc.match('#Adverb #Verb #Noun').forEach((match: any) => {
-            const text = typeof match.text === 'function' ? match.text() : match.text;
-            if (typeof text === 'string') {
-                const terms = text.split(' ');
+            const mText = typeof match.text === 'function' ? match.text() : match.text;
+            if (typeof mText === 'string') {
+                const terms = mText.split(' ');
                 const head = terms[terms.length - 1].replace(/[.,!?]$/, "");
                 if (/^[A-Z][a-zA-Z0-9-]*$/.test(head) && !head.endsWith('-') && terms.length > 1) {
-                    complexConcepts.push(text.replace(/[.,!?]$/, ""));
+                    complexConcepts.push(mText.replace(/[.,!?]$/, ""));
                 }
             }
         });
-        
-        // Pattern 3: #Adjective #Noun (e.g., "fast Code")
         doc.match('#Adjective #Noun').forEach((match: any) => {
-            const text = typeof match.text === 'function' ? match.text() : match.text;
-            if (typeof text === 'string') {
-                const terms = text.split(' ');
+            const mText = typeof match.text === 'function' ? match.text() : match.text;
+            if (typeof mText === 'string') {
+                const terms = mText.split(' ');
                 const head = terms[terms.length - 1].replace(/[.,!?]$/, "");
                 if (/^[A-Z][a-zA-Z0-9-]*$/.test(head) && !head.endsWith('-') && terms.length > 1) {
-                    complexConcepts.push(text.replace(/[.,!?]$/, ""));
+                    complexConcepts.push(mText.replace(/[.,!?]$/, ""));
                 }
             }
         });
     }
 
-    // 5. Standalone Adjectives (Quality/Traits)
-    // Captures: "optimistic", "pragmatic", "efficient" as standalone concepts
-    // Useful for tracking user preferences and traits
-    const adjectives = doc.adjectives()
-        .out('array')
-        .map((adj: string) => adj.replace(/[.,!?]$/, ""))
-        .filter((adj: string) => adj.length > 3); // Filter short/common words
+    // 5. Standalone Adjectives / Traits (Opt-in only as of v2.3.0; default false)
+    const extractTraitAdjectives = process.env.EXTRACT_TRAIT_ADJECTIVES === 'true';
+    const adjectives = extractTraitAdjectives
+        ? doc.adjectives()
+            .out('array')
+            .map((adj: string) => adj.replace(/[.,!?]$/, ""))
+            .filter((adj: string) => adj.length > 3)
+        : [];
 
-    // Create Typed Entities
+    // Create Typed Entities (ordered by priority)
     const rawEntities = [
         ...people.map((n: string) => ({ name: n, type: 'Person' })),
-        ...places.map((n: string) => ({ name: n, type: 'Place' })),
-        ...orgs.map((n: string) => ({ name: n, type: 'Organization' })),
         ...projects.map((n: string) => ({ name: n, type: 'Project' })),
+        ...orgs.map((n: string) => ({ name: n, type: 'Organization' })),
+        ...places.map((n: string) => ({ name: n, type: 'Place' })),
         ...acronyms.map((n: string) => ({ name: n, type: 'Concept' })),
         ...concepts.map((n: string) => ({ name: n, type: 'Concept' })),
         ...complexConcepts.map((n: string) => ({ name: n, type: 'Concept' })),
@@ -333,121 +333,120 @@ export class NlpArchivist implements Archivist {
     ];
     
     // 6. Hyphenated Compounds Reconstruction
-    // compromise splits "LLM-powered" into ["LLM", "powered"], we need to stitch them back
-    // Strategy: Look for capitalized terms followed by another term with a hyphen between them in original text
     const hyphenatedCompounds: Array<{name: string, type: string}> = [];
-    const hyphenTextStr = typeof doc.text === 'function' ? doc.text() : doc.text || '';
-    
-    if (typeof hyphenTextStr === 'string') {
-        // Match patterns like "LLM-powered", "PDF-parser", "WebGPU-based"
-        // Must start with capital, then hyphen, then lowercase word
-        const compoundMatches = hyphenTextStr.matchAll(/\b([A-Z][A-Za-z0-9]*)-([a-z][a-z]*)\b/g);
+    if (typeof textStr === 'string') {
+        const compoundMatches = textStr.matchAll(/\b([A-Z][A-Za-z0-9]*)-([a-z][a-z]*)\b/g);
         for (const match of compoundMatches) {
-            const compound = match[0]; // e.g., "LLM-powered"
-            hyphenatedCompounds.push({ name: compound, type: 'Concept' });
+            hyphenatedCompounds.push({ name: match[0], type: 'Concept' });
         }
     }
-    
     rawEntities.push(...hyphenatedCompounds);
     
-    // Clean & Dedupe
-    const stopWords = new Set(['The', 'A', 'An', 'This', 'That', 'These', 'Those', 'In', 'On']);
-    const uniqueMap = new Map();
+    // Clean, Strictly Filter, Dedupe & Cap auto-entities
+    const maxAutoEntities = (() => {
+        const p = Number.parseInt(process.env.MEMORY_MAX_AUTO_ENTITIES || '5', 10);
+        return Number.isFinite(p) ? Math.min(20, Math.max(0, p)) : 5;
+    })();
+    const uniqueMap = new Map<string, { name: string; type: string; embedding: Buffer | null }>();
     
-    rawEntities.forEach(e => {
-        const clean = e.name.replace(/[.,!?]$/, "").trim();
-        if (!stopWords.has(clean) && clean.length > 1) {
-            // Priority: specific types overwrite generic 'Entity'
-            if (!uniqueMap.has(clean) || (uniqueMap.get(clean).type === 'Entity' && e.type !== 'Entity')) {
-                uniqueMap.set(clean, { name: clean, type: e.type, embedding: null as Buffer | null });
-            }
+    for (const e of rawEntities) {
+        const clean = e.name.replace(/[-:;.,!?]+$/, "").trim();
+        if (!isCleanEntityName(clean)) continue;
+        const key = clean.toLowerCase();
+        if (!uniqueMap.has(key)) {
+            if (uniqueMap.size >= maxAutoEntities) continue;
+            uniqueMap.set(key, { name: clean, type: e.type, embedding: null });
         }
-    });
+    }
 
     const entities = Array.from(uniqueMap.values());
 
-    // Pre-calculate Embeddings (Async) before Transaction
+    // Pre-calculate Embeddings (Async) ONLY for entities that do not already resolve in DB
     if (this.embedder) {
         await Promise.all(entities.map(async (e) => {
             try {
+                const alreadyExists = resolveEntity(this.db, e.name, { type: e.type, heuristics: true });
+                if (alreadyExists) return;
                 const vec = await this.embedder!(e.name + " " + e.type);
                 e.embedding = Buffer.from(new Float32Array(vec).buffer);
             } catch (err) {}
         }));
     }
 
-    // --- Relation Extraction (Simple) ---
-    // Link entities in the same sentence
+    // --- Relation Extraction (Strict 2-Entity, Whole-Word, Negation-Vetoed, Allowlisted) ---
     const relations: {source: string, target: string, relation: string}[] = [];
     const sentences = doc.sentences().json();
-    
-    const entityNames = new Set(entities.map(e => e.name));
+
+    const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const findWholeWordIndex = (haystack: string, needle: string): number => {
+        const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(needle)}(?![A-Za-z0-9_])`);
+        const m = re.exec(haystack);
+        return m ? m.index : -1;
+    };
 
     (sentences as any[]).forEach((s: any) => {
-        const sentText = s.text;
-        // Sort entities by appearance in sentence to preserve Source -> Target flow
-        const sentEntities = entities
-            .filter(e => sentText.includes(e.name))
-            .sort((a, b) => sentText.indexOf(a.name) - sentText.indexOf(b.name));
-        
-        if (sentEntities.length >= 2) {
-             const sDoc = nlp(sentText);
-             let verb = '';
-             let isPassive = false;
-             
-             // Check explicit emotional/structural verbs first
-             if (sDoc.match('(hate|hates|loathe|loathes)').found) verb = 'hates';
-             else if (sDoc.match('(dislike|dislikes|not like)').found) verb = 'dislikes';
-             else if (sDoc.match('(love|loves|adore|adores)').found) verb = 'loves';
-             else if (sDoc.match('(like|likes|prefer|prefers|enjoy)').found) verb = 'likes';
-             else if (sDoc.match('(contains|includes|consists of|has)').found) verb = 'contains';
-             else if (sDoc.match('(uses|utilizes|employs|using)').found) verb = 'uses';
-             else if (sDoc.match('(requires|needs)').found) verb = 'requires';
-             
-             // Passive Voice Detection
-             if (sDoc.match('(is used by|used by)').found) { verb = 'uses'; isPassive = true; }
-             else if (sDoc.match('(is created by|created by|made by|authored by)').found) { verb = 'authored'; isPassive = true; }
-             else if (sDoc.match('(is owned by|owned by)').found) { verb = 'owns'; isPassive = true; }
-             else if (sDoc.match('(run on|runs on)').found) { verb = 'runs_on'; isPassive = false; } // Active: Server -> runs_on -> Linux
+        const sentText: string = s.text || '';
+        const matched = entities
+            .map((e) => ({ entity: e, idx: findWholeWordIndex(sentText, e.name) }))
+            .filter((m) => m.idx >= 0)
+            .sort((a, b) => a.idx - b.idx);
 
-             // Fallback to first main verb if no specific one found
-             if (!verb) {
-                 verb = sDoc.verbs().first().out('normal') || 'related_to';
-                 if (verb.includes(" by")) isPassive = true;
-             }
-             
-             // Normalize Verb
-             const cleanVerb = verb.replace(' by', ''); 
+        // Strict 2-entity gate eliminates star-graph fan-out across multi-entity prose
+        if (matched.length !== 2) return;
 
-             if (isPassive) {
-                 // Passive: "Python (0) is used by Alice (1)". Source = Alice (last), Target = Python (others)
-                 // Passive: "A (0) and B (1) are used by C (2)". Source = C, Targets = A, B
-                 const source = sentEntities[sentEntities.length - 1].name;
-                 for (let i = 0; i < sentEntities.length - 1; i++) {
-                     relations.push({ source, target: sentEntities[i].name, relation: cleanVerb });
-                 }
-             } else {
-                 // Active: "Alice (0) uses A (1) and B (2)". Source = Alice, Targets = A, B
-                 const source = sentEntities[0].name;
-                 for (let i = 1; i < sentEntities.length; i++) {
-                     relations.push({ source, target: sentEntities[i].name, relation: cleanVerb });
-                 }
-             }
+        const sentEntities = matched.map((m) => m.entity);
+        const sDoc = nlp(sentText);
+        const hasNegation = /\b(?:not|never|no|don't|doesn't|didn't|won't|cannot|can't)\b/i.test(sentText);
+        let verb = '';
+        let isPassive = false;
+
+        // Check passive voice first with exclusive branches so active clauses aren't flipped
+        if (sDoc.match('(is used by|are used by|used by)').found) { verb = 'uses'; isPassive = true; }
+        else if (sDoc.match('(is created by|created by|made by|authored by)').found) { verb = 'authored'; isPassive = true; }
+        else if (sDoc.match('(is owned by|owned by)').found) { verb = 'owns'; isPassive = true; }
+        else if (sDoc.match('(hate|hates|loathe|loathes)').found) verb = 'hates';
+        else if (sDoc.match('(dislike|dislikes|not like|does not like|do not like)').found) verb = 'dislikes';
+        else if (!hasNegation && sDoc.match('(love|loves|adore|adores)').found) verb = 'loves';
+        else if (!hasNegation && sDoc.match('(prefer|prefers)').found) verb = 'prefers';
+        else if (!hasNegation && sDoc.match('(like|likes|enjoy|enjoys)').found) verb = 'likes';
+        else if (!hasNegation && sDoc.match('(contains|includes|consists of)').found) verb = 'contains';
+        else if (!hasNegation && sDoc.match('(uses|utilizes|employs|using)').found) verb = 'uses';
+        else if (!hasNegation && sDoc.match('(requires|needs)').found) verb = 'requires';
+        else if (!hasNegation && sDoc.match('(depends on|rely on|relies on)').found) verb = 'depends_on';
+        else if (!hasNegation && sDoc.match('(replaces|replaced|supersedes)').found) verb = 'replaces';
+        else if (!hasNegation && sDoc.match('(blocks|blocked)').found) verb = 'blocks';
+        else if (!hasNegation && sDoc.match('(works on|working on)').found) verb = 'works_on';
+        else if (!hasNegation && sDoc.match('(connects to|connected to)').found) verb = 'connects_to';
+        else if (!hasNegation && sDoc.match('(located in|hosted on|lives in)').found) verb = 'located_in';
+        else if (!hasNegation && sDoc.match('(part of|belongs to)').found) verb = 'part_of';
+        else if (!hasNegation && sDoc.match('(run on|runs on)').found) verb = 'runs_on';
+
+        if (!verb || !CANONICAL_RELATIONS.has(verb)) return;
+
+        if (isPassive) {
+            relations.push({ source: sentEntities[1].name, target: sentEntities[0].name, relation: verb });
+        } else {
+            relations.push({ source: sentEntities[0].name, target: sentEntities[1].name, relation: verb });
         }
     });
 
-    // Execute Transaction
-    this.insertTransaction({
+    // Compute clean fallback tags decoupled from entities (honoring caller-supplied tags)
+    let existingCallerTags: string[] = [];
+    if (memoryId) {
+        try {
+            const row = this.db.prepare('SELECT tags FROM memories WHERE id = ?').get(memoryId) as any;
+            existingCallerTags = sanitizeTags(JSON.parse(row?.tags || '[]'), getMaxTags());
+        } catch {}
+    }
+    const finalTags = extractFallbackTags(text, existingCallerTags, getMaxTags());
+
+    // Execute IMMEDIATE Transaction (avoids SQLITE_BUSY_SNAPSHOT under concurrent writers)
+    (this.insertTransaction as any).immediate({
         memoryId,
         entities,
         relations,
-        tags: [ ...entityNames ] // Auto-tag memory with found entities
+        tags: finalTags
     });
-    
-    // Log summary
-    if (entities.length > 0) {
-       // console.error(`[NlpArchivist] Extracted ${entities.length} entities & ${relations.length} relations.`);
-    }
   }
 }
 

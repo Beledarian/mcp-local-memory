@@ -4,6 +4,38 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-04
+
+### Added
+
+- **Stateless Streamable HTTP (`/mcp`) & Bearer Auth Hardening (`src/server/auth.ts`, `src/server/sse.ts`):**
+  - Switched `/mcp` to stateless JSON mode (`sessionIdGenerator: undefined`, `enableJsonResponse: true`) so clients survive container restarts and idle periods without stale-session `404` errors (`GET`/`DELETE /mcp` return `405 Allow: POST`).
+  - Added `MCP_AUTH_KEY_FILE`, `MCP_AUTH_KEY`, and `MCP_AUTH_MODE=required|optional|disabled` with SHA-256 `timingSafeEqual`, `WWW-Authenticate: Bearer`, Host-header DNS-rebinding guard (`MEMORY_MCP_ALLOWED_HOSTS` -> `421`), and bounded JSON body limits (`MCP_MAX_BODY_BYTES`, default `4 MiB` -> `413`).
+  - Added `MCP_ENABLE_LEGACY_SSE=true|false` toggle (returns `410 Gone` when retired) and accepted `MCP_TRANSPORT=http|streamable-http|sse` plus `--http` / `--streamable-http` CLI flags.
+  - Upstream defaults remain backward-compatible (`MCP_AUTH_MODE` defaults to `disabled` when no key is configured, `required` when a key is provided).
+- **Configurable Tool Surface Profiles (`src/tools/profiles.ts`):**
+  - Added `MCP_TOOL_PROFILE=full|core-with-tasks|core-minimal` (upstream default `full` for OSS compatibility; `core-minimal` exposes 13 high-signal memory + graph tools) with per-group `ENABLE_*_TOOL` overrides.
+- **30-Day Runtime Changelog TTL (`CHANGELOG_TTL_DAYS`):**
+  - Routine `change-log` memories stay searchable for 30 days by default (`CHANGELOG_TTL_DAYS=30`, `0` disables) and are automatically suppressed from default `recall` afterward without deleting data; pass `include_changelogs: true`, `include_outdated: true`, or an explicit date range to search historical changelogs.
+- **Scheduled Unused-Conversation Pruning (`CONVERSATION_TTL_DAYS`):**
+  - Automatically prunes taskless `conversations` rows older than `CONVERSATION_TTL_DAYS` (default `7`, `0` disables) on server startup and every 24 hours without affecting conversations linked to tasks.
+- **Tag Normalization & Offline Hygiene CLI (`src/lib/tag_normalizer.ts`, `scripts/retag-memories.mjs`):**
+  - Shared tag sanitizer (lowercase kebab-case, punctuation/stopword/number stripping, canonical aliases, `MEMORY_MAX_TAGS=8` cap) respecting caller-supplied tags (`>= 3` valid tags skip auto-tags, with `change-log` exemption).
+  - Offline idempotent migration CLI supporting `--dry-run`, `--checkpoint-only` (targeted LLM batching with mandatory PII/secret skip filter), `--apply`, vector backfill, and curated-entity-safe graph pruning.
+
+### Fixed
+
+- **Defanged `NlpArchivist` tag/graph pollution (`src/lib/archivist.ts`):** Pre-strips code blocks, URLs, and file paths before `compromise`; makes `EXTRACT_COMPLEX_CONCEPTS` and `EXTRACT_TRAIT_ADJECTIVES` opt-in (`false` by default); caps auto-entities (`MEMORY_MAX_AUTO_ENTITIES=5`); enforces strict 2-entity whole-word allowlisted relation extraction with negation veto (no star-graph fan-out); resolves entities before embedding; runs `insertTransaction.immediate()` and sequential `CompositeArchivist` to avoid `SQLITE_BUSY_SNAPSHOT` and tag races.
+- **Crash & SQL bug fixes:**
+  - `src/index.ts`: Fixed `memory://todos` SQL crash (`status = 'completed'`, removed nonexistent `completed_at`) and fixed literal `\n` escapes in `memory://tasks` and `memory://todos`.
+  - `src/tools/graph_reader.ts`: Fixed `id` vs `rowid` FTS5 join bug and escaped double quotes in entity names to prevent FTS5 `unterminated string` crashes.
+  - `src/lib/context_provider.ts`: Replaced no-op `GROUP BY ... COUNT(*) DESC` relation query (which let ascending ASCII junk hijack context) with clean-entity-filtered ranking.
+  - `src/tools/task_handlers.ts`: `complete_todo` now embeds completed-task memories via `handleRememberFact`.
+  - `src/tools/cli.ts`: Fixed unquoted `cli remember` splitting prose into single-word memories.
+  - `src/lib/clustering.ts`: Guarded zero-norm vectors in `cosineDistance` against `0/0 = NaN`.
+  - `src/lib/embeddings.ts` & `src/db/client.ts` & `src/index.ts`: Added single-flight `LocalEmbedder.init()` mutex, `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, wired `ENABLE_PASSIVE_DECAY` in `scoring.ts`, and added `SIGTERM`/`SIGINT` graceful shutdown with `PRAGMA wal_checkpoint(TRUNCATE)`.
+  - `src/server/sse.ts`: Removed `?token=` query-param auth and wildcard CORS; fixed `serverInstance.close()` leak on legacy SSE disconnect.
+
 ## [2.2.0] - 2026-12-02
 
 ### Added

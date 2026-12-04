@@ -2,6 +2,31 @@
 // Tool handlers for conversation and task management
 import { randomUUID } from 'crypto';
 import { Database } from 'better-sqlite3';
+import { Archivist } from '../lib/archivist.js';
+import { handleRememberFact } from './core.js';
+
+export function getConversationTtlDays(env: NodeJS.ProcessEnv = process.env): number {
+    const raw = env.CONVERSATION_TTL_DAYS;
+    if (raw === undefined || raw === '') return 7;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) ? Math.max(0, parsed) : 7;
+}
+
+export function pruneUnusedConversations(db: Database, ttlDays = getConversationTtlDays()): number {
+    if (ttlDays <= 0) return 0;
+    try {
+        const res = db.prepare(`
+            DELETE FROM conversations
+            WHERE datetime(last_active) < datetime('now', '-' || ? || ' days')
+              AND id NOT IN (
+                  SELECT DISTINCT conversation_id FROM tasks WHERE conversation_id IS NOT NULL
+              )
+        `).run(ttlDays);
+        return res.changes;
+    } catch {
+        return 0;
+    }
+}
 
 export function handleInitConversation(db: Database, args: { name?: string }) {
     const id = randomUUID();
@@ -149,22 +174,37 @@ export function handleAddTodo(db: Database, args: { content: string; due_date?: 
     };
 }
 
-export function handleCompleteTodo(db: Database, args: { id: string }) {
+export async function handleCompleteTodo(
+    db: Database,
+    args: { id: string },
+    embedder?: { embed(text: string): Promise<number[]> },
+    archivist?: Archivist,
+) {
     const { id } = args;
     const todo = db.prepare("SELECT * FROM todos WHERE id = ?").get(id) as any;
     
     if (!todo) {
-        // Return error object compatible with partial result or throw
         throw new Error(`Todo '${id}' not found.`);
     }
     
     // 1. Mark as completed
     db.prepare("UPDATE todos SET status = 'completed' WHERE id = ?").run(id);
     
-    // 2. Convert to memory
-    const memId = randomUUID();
+    // 2. Convert to memory (with embedding & archivist when available)
     const memContent = `Completed task: ${todo.content}`;
-    db.prepare("INSERT INTO memories (id, content, tags) VALUES (?, ?, ?)").run(memId, memContent, JSON.stringify(["task", "completion"]));
+    if (embedder && archivist) {
+        await handleRememberFact(db, embedder, archivist, {
+            text: memContent,
+            tags: ["task", "completion"],
+        });
+    } else {
+        const memId = randomUUID();
+        db.prepare("INSERT INTO memories (id, content, tags) VALUES (?, ?, ?)").run(
+            memId,
+            memContent,
+            JSON.stringify(["task", "completion"]),
+        );
+    }
     
     return {
         content: [{ type: "text", text: `Todo completed and saved to memory.` }]
