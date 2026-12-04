@@ -19,6 +19,7 @@ test("package allowlist excludes arbitrary local extensions", () => {
   assert.ok(packageJson.files.includes("docs/example_instructions.md"));
   assert.ok(packageJson.files.includes("docs/example_prompt.md"));
   assert.ok(packageJson.files.includes("scripts/normalize-importance.mjs"));
+  assert.ok(packageJson.files.includes("scripts/reembed.mjs"));
   assert.ok(packageJson.files.includes("scripts/smoke-live-mcp.mjs"));
   assert.ok(
     packageJson.files.includes(

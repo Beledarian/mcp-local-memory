@@ -66,12 +66,14 @@ export class LocalEmbedder implements EmbeddingProvider {
   async init() {
     if (!this.pipe) {
       // Dynamic import to avoid sharp dependency if not used or broken
-      const { pipeline, env } = await import('@huggingface/transformers');
-      if (this.config.cacheDir) env.cacheDir = this.config.cacheDir;
+      const { pipeline } = await import('@huggingface/transformers');
+      const options: Record<string, unknown> = {};
+      if (this.config.dtype) options.dtype = this.config.dtype;
+      if (this.config.cacheDir) options.cache_dir = this.config.cacheDir;
       this.pipe = await pipeline(
         'feature-extraction',
         this.config.model,
-        this.config.dtype ? { dtype: this.config.dtype as any } : undefined,
+        Object.keys(options).length > 0 ? (options as any) : undefined,
       );
     }
   }

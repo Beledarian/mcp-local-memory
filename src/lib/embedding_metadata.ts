@@ -7,6 +7,13 @@ import { DEFAULT_EMBEDDING_MODEL } from './embeddings.js';
 
 const MODEL_KEY = 'model';
 
+const hasTable = (db: Database, name: string): boolean =>
+  Boolean(
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(name),
+  );
+
 export const ensureEmbeddingMetadataTable = (db: Database): void => {
   db.exec(`
     CREATE TABLE IF NOT EXISTS embedding_metadata (
@@ -17,7 +24,7 @@ export const ensureEmbeddingMetadataTable = (db: Database): void => {
 };
 
 export const getStoredEmbeddingModel = (db: Database): string | undefined => {
-  ensureEmbeddingMetadataTable(db);
+  if (!hasTable(db, 'embedding_metadata')) return undefined;
   const row = db
     .prepare('SELECT value FROM embedding_metadata WHERE key = ?')
     .get(MODEL_KEY) as { value: string } | undefined;
@@ -32,16 +39,34 @@ export const recordEmbeddingModel = (db: Database, model: string): void => {
   `).run(MODEL_KEY, model);
 };
 
-const countRows = (db: Database, table: string): number => {
+type VectorCount = { status: 'ok'; count: number } | { status: 'unreadable' };
+
+const countVectorTable = (db: Database, table: 'vec_items' | 'vec_entities'): VectorCount => {
+  if (!hasTable(db, table)) return { status: 'ok', count: 0 };
   try {
-    return (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+    const row = db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number };
+    return { status: 'ok', count: row.n };
   } catch {
-    return 0; // table missing or vector extension unavailable
+    // vec0 virtual tables cannot be queried when sqlite-vec is unavailable;
+    // fall back to the plain SQLite shadow table (<table_name>_rowids).
+    const shadowTable = `${table}_rowids`;
+    if (hasTable(db, shadowTable)) {
+      try {
+        const row = db.prepare(`SELECT count(*) AS n FROM ${shadowTable}`).get() as { n: number };
+        return { status: 'ok', count: row.n };
+      } catch {
+        return { status: 'unreadable' };
+      }
+    }
+    return { status: 'unreadable' };
   }
 };
 
-export const countStoredVectors = (db: Database): number =>
-  countRows(db, 'vec_items') + countRows(db, 'vec_entities');
+export const countStoredVectors = (db: Database): number => {
+  const items = countVectorTable(db, 'vec_items');
+  const entities = countVectorTable(db, 'vec_entities');
+  return (items.status === 'ok' ? items.count : 0) + (entities.status === 'ok' ? entities.count : 0);
+};
 
 export type EmbeddingModelStatus =
   | { status: 'match'; storedModel: string }
@@ -56,8 +81,15 @@ export type EmbeddingModelStatus =
 export const checkEmbeddingModel = (db: Database, configuredModel: string): EmbeddingModelStatus => {
   let storedModel = getStoredEmbeddingModel(db);
   if (!storedModel) {
-    storedModel = countStoredVectors(db) === 0 ? configuredModel : DEFAULT_EMBEDDING_MODEL;
-    recordEmbeddingModel(db, storedModel);
+    const items = countVectorTable(db, 'vec_items');
+    const entities = countVectorTable(db, 'vec_entities');
+    if (items.status === 'unreadable' || entities.status === 'unreadable') {
+      // Do not permanently stamp configuredModel if existing vec0 tables could not be counted.
+      storedModel = DEFAULT_EMBEDDING_MODEL;
+    } else {
+      storedModel = items.count + entities.count === 0 ? configuredModel : DEFAULT_EMBEDDING_MODEL;
+      recordEmbeddingModel(db, storedModel);
+    }
   }
   return storedModel === configuredModel
     ? { status: 'match', storedModel }

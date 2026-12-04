@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import Database from "better-sqlite3";
 import {
   DEFAULT_EMBEDDING_MODEL,
   EMBEDDING_DIMENSIONS,
@@ -12,6 +17,8 @@ import {
   getStoredEmbeddingModel,
   recordEmbeddingModel,
 } from "../src/lib/embedding_metadata.js";
+import { getDb } from "../src/db/client.js";
+import { initSchema } from "../src/db/schema.js";
 import { planReembed, reembedDatabase } from "../src/lib/reembed.js";
 import { createTestDb } from "./test-helpers.js";
 
@@ -171,5 +178,141 @@ test("reembed aborts without writing when memories are added during the run", as
     assert.equal(getStoredEmbeddingModel(db), DEFAULT_EMBEDDING_MODEL);
   } finally {
     db.close();
+  }
+});
+
+test("getStoredEmbeddingModel works on a read-only database without embedding_metadata", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-mem-ro-"));
+  const dbPath = path.join(dir, "legacy.db");
+  try {
+    const rw = new Database(dbPath);
+    rw.exec("CREATE TABLE memories (id TEXT PRIMARY KEY, content TEXT); CREATE TABLE entities (id TEXT PRIMARY KEY, name TEXT, type TEXT);");
+    rw.close();
+
+    const ro = new Database(dbPath, { readonly: true, fileMustExist: true });
+    try {
+      assert.equal(getStoredEmbeddingModel(ro), undefined);
+      assert.deepEqual(planReembed(ro, MULTILINGUAL), {
+        storedModel: undefined,
+        targetModel: MULTILINGUAL,
+        memories: 0,
+        entities: 0,
+      });
+    } finally {
+      ro.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("checkEmbeddingModel falls back to vec0 shadow tables when sqlite-vec is unavailable", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-mem-novec-"));
+  const dbPath = path.join(dir, "with-vec.db");
+  try {
+    // Create a real sqlite-vec database with vectors, then reopen it without loading vec0.
+    const withVec = getDb(dbPath);
+    initSchema(withVec);
+    seed(withVec);
+    withVec.close();
+
+    const withoutVec = new Database(dbPath);
+    try {
+      assert.deepEqual(checkEmbeddingModel(withoutVec, MULTILINGUAL), {
+        status: "mismatch",
+        storedModel: DEFAULT_EMBEDDING_MODEL,
+        configuredModel: MULTILINGUAL,
+      });
+      assert.equal(getStoredEmbeddingModel(withoutVec), DEFAULT_EMBEDDING_MODEL);
+    } finally {
+      withoutVec.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reembed validates model dimensions even on an empty database", async () => {
+  const db = createTestDb();
+  try {
+    await assert.rejects(
+      reembedDatabase(db, "Xenova/bge-base-en-v1.5", async () => new Array(768).fill(0)),
+      EmbeddingDimensionError,
+    );
+    assert.equal(getStoredEmbeddingModel(db), undefined);
+  } finally {
+    db.close();
+  }
+});
+
+test("reembed aborts if another connection modifies the database mid-run", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-mem-concurrent-"));
+  const dbPath = path.join(dir, "concurrent.db");
+  try {
+    const db = new Database(dbPath);
+    initSchema(db);
+    const other = new Database(dbPath);
+    try {
+      seed(db);
+      recordEmbeddingModel(db, DEFAULT_EMBEDDING_MODEL);
+      let first = true;
+      await assert.rejects(
+        reembedDatabase(db, MULTILINGUAL, async () => {
+          if (first) {
+            first = false;
+            // In-place UPDATE preserves count and max(rowid) but bumps PRAGMA data_version.
+            other.prepare("UPDATE memories SET content = 'edited concurrently' WHERE id = 'm1'").run();
+          }
+          return vectorOf(0.25);
+        }),
+        /database changed/,
+      );
+      assert.equal(getStoredEmbeddingModel(db), DEFAULT_EMBEDDING_MODEL);
+    } finally {
+      other.close();
+      db.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scripts/reembed.mjs dry-run does not mutate a pre-metadata database", () => {
+  const distReembed = path.resolve("dist", "lib", "reembed.js");
+  if (!fs.existsSync(distReembed)) return; // unit tests can run before build
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-mem-cli-"));
+  const dbPath = path.join(dir, "pre-pr13.db");
+  try {
+    const rw = new Database(dbPath);
+    rw.exec(`
+      CREATE TABLE memories (id TEXT PRIMARY KEY, content TEXT);
+      CREATE TABLE entities (id TEXT PRIMARY KEY, name TEXT, type TEXT);
+      INSERT INTO memories (id, content) VALUES ('m1', 'hello');
+    `);
+    rw.close();
+
+    const output = execFileSync(
+      process.execPath,
+      [path.resolve("scripts", "reembed.mjs"), "--db", dbPath, "--model", MULTILINGUAL],
+      { encoding: "utf8" },
+    );
+    const preview = JSON.parse(output);
+    assert.equal(preview.mode, "dry-run");
+    assert.equal(preview.storedModel, undefined);
+    assert.equal(preview.targetModel, MULTILINGUAL);
+    assert.equal(preview.memories, 1);
+    assert.equal(preview.entities, 0);
+
+    const check = new Database(dbPath, { readonly: true, fileMustExist: true });
+    try {
+      const hasMeta = check
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'embedding_metadata'")
+        .get();
+      assert.equal(hasMeta, undefined);
+    } finally {
+      check.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

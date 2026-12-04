@@ -54,6 +54,7 @@ export const reembedDatabase = async (
 ): Promise<ReembedResult> => {
   const plan = planReembed(db, targetModel);
   const before = takeSnapshot(db);
+  const beforeDataVersion = db.pragma('data_version', { simple: true });
 
   const memories = db.prepare('SELECT rowid, content FROM memories ORDER BY rowid')
     .all() as { rowid: number; content: string }[];
@@ -70,6 +71,12 @@ export const reembedDatabase = async (
     return toBlob(vector);
   };
 
+  if (total === 0) {
+    // Validate the target model's output size even when no rows need re-embedding.
+    const probe = await embed('dimension check');
+    assertEmbeddingDimensions(targetModel, probe);
+  }
+
   const memoryVectors: [number, Buffer][] = [];
   for (const m of memories) memoryVectors.push([m.rowid, await embedChecked(m.content)]);
   const entityVectors: [number, Buffer][] = [];
@@ -77,7 +84,11 @@ export const reembedDatabase = async (
 
   const swap = db.transaction(() => {
     const after = takeSnapshot(db);
-    if (JSON.stringify(after) !== JSON.stringify(before)) {
+    const afterDataVersion = db.pragma('data_version', { simple: true });
+    if (
+      afterDataVersion !== beforeDataVersion ||
+      JSON.stringify(after) !== JSON.stringify(before)
+    ) {
       throw new Error(
         'The database changed while vectors were being computed. ' +
         'Stop the MCP server and run the re-embedding again.',

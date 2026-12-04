@@ -8,9 +8,10 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const distDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "dist");
+const distUrl = (...segments) => pathToFileURL(path.join(distDir, ...segments)).href;
 
 function usage() {
   return (
@@ -62,36 +63,62 @@ async function main() {
   const dbPath = path.resolve(options.db);
   if (!fs.existsSync(dbPath)) throw new Error(`Database not found: ${dbPath}`);
 
-  const { getDb } = await import(path.join(distDir, "db", "client.js"));
-  const { initSchema } = await import(path.join(distDir, "db", "schema.js"));
-  const { LocalEmbedder, getEmbeddingConfig } = await import(path.join(distDir, "lib", "embeddings.js"));
-  const { planReembed, reembedDatabase } = await import(path.join(distDir, "lib", "reembed.js"));
+  const { LocalEmbedder, getEmbeddingConfig } = await import(distUrl("lib", "embeddings.js"));
+  const { planReembed, reembedDatabase } = await import(distUrl("lib", "reembed.js"));
 
   const config = { ...getEmbeddingConfig(), ...(options.model ? { model: options.model } : {}) };
+
+  if (!options.apply) {
+    // Keep dry-run strictly read-only so no schema migrations or sidecar files are created.
+    const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    try {
+      const plan = planReembed(db, config.model);
+      console.log(JSON.stringify({
+        mode: "dry-run",
+        database: dbPath,
+        ...plan,
+        upToDate: plan.storedModel === config.model,
+      }, null, 2));
+      return;
+    } finally {
+      db.close();
+    }
+  }
+
+  const backupPath = path.resolve(options.backup);
+  if (backupPath === dbPath) throw new Error("Backup path must differ from the live database path.");
+  if (fs.existsSync(backupPath)) throw new Error(`Refusing to overwrite existing backup: ${backupPath}`);
+
+  const { getDb } = await import(distUrl("db", "client.js"));
+  const { initSchema } = await import(distUrl("db", "schema.js"));
+
   const db = getDb(dbPath);
   db.pragma("busy_timeout = 10000");
 
   try {
-    initSchema(db); // additive migrations, same as a server start
+    try {
+      db.prepare("SELECT vec_version()").get();
+    } catch (error) {
+      throw new Error(
+        `sqlite-vec extension is unavailable (${error instanceof Error ? error.message : String(error)}); ` +
+        "refusing to re-embed without vector table support.",
+      );
+    }
+
     const plan = planReembed(db, config.model);
     const preview = {
-      mode: options.apply ? "apply" : "dry-run",
+      mode: "apply",
       database: dbPath,
       ...plan,
       upToDate: plan.storedModel === config.model,
     };
 
-    if (!options.apply) {
-      console.log(JSON.stringify(preview, null, 2));
-      return;
-    }
-
-    const backupPath = path.resolve(options.backup);
-    if (backupPath === dbPath) throw new Error("Backup path must differ from the live database path.");
-    if (fs.existsSync(backupPath)) throw new Error(`Refusing to overwrite existing backup: ${backupPath}`);
+    // Back up and verify the database before running any schema migrations.
     fs.mkdirSync(path.dirname(backupPath), { recursive: true });
     const backupMetadata = await db.backup(backupPath);
     verifyBackup(backupPath, plan.memories);
+
+    initSchema(db); // additive migrations, same as a server start
 
     const embedder = new LocalEmbedder(config);
     let lastReport = 0;

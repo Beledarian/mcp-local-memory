@@ -280,9 +280,11 @@ better semantic recall, for example:
 EMBEDDING_MODEL=Xenova/paraphrase-multilingual-MiniLM-L12-v2
 ```
 
-- **Vector size.** The vector tables store 384-dimensional embeddings, so the
+- **Vector size and pooling.** The vector tables store 384-dimensional embeddings, so the
   model must produce 384 values. A model with another size is rejected with an
   explicit error on its first embedding instead of failing inside `sqlite-vec`.
+  Embeddings use normalized mean pooling without query/passage prefixes, so models
+  expecting custom prompts or pooling strategies may behave differently.
 - **Mismatch warning.** The database records which model produced its vectors
   (`embedding_metadata` table; existing databases are attributed to the former
   default model). If `EMBEDDING_MODEL` differs, the server logs a warning at
@@ -305,7 +307,7 @@ EMBEDDING_MODEL=Xenova/paraphrase-multilingual-MiniLM-L12-v2
   model has the wrong size or the database changes while it runs. With Docker
   Compose, stop the server and run it in a one-off container:
   `docker compose stop mcp-memory && docker compose run --rm mcp-memory node scripts/reembed.mjs --db /data/memory.db`
-  (add `--apply --backup /data/backups/memory-before-reembed.db` once the preview looks right).
+  (add `--apply --backup /data/backups/memory-before-reembed.db` once the preview looks right; set `EMBEDDING_CACHE_DIR=/data/models` so downloaded weights persist outside the ephemeral container).
 - **Relevance thresholds.** `MEMORY_MIN_RELEVANCE` and
   `MEMORY_SEMANTIC_ONLY_MIN_RELEVANCE` are calibrated on the default model.
   Other models have a different similarity distribution: in a small Italian
