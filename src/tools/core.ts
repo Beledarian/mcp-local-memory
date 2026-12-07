@@ -772,9 +772,29 @@ export const handleForget = (db: Database, args: any) => {
                 target: string;
                 relation: string;
             }>;
+            const observationIds = db.prepare(`
+                SELECT observation_id FROM memory_observations WHERE memory_id = ?
+            `).all(memory_id) as Array<{ observation_id: number }>;
 
-            db.prepare('DELETE FROM vec_items WHERE rowid = ?').run(info.rowid);
+            try {
+                db.prepare('DELETE FROM vec_items WHERE rowid = ?').run(info.rowid);
+            } catch {
+                // Ignore if vector table is unavailable
+            }
             db.prepare('DELETE FROM memories WHERE id = ?').run(memory_id);
+
+            const deleteUnreferencedObservation = db.prepare(`
+                DELETE FROM entity_observations
+                WHERE id = ?
+                  AND auto_generated = 1
+                  AND NOT EXISTS (
+                    SELECT 1 FROM memory_observations
+                    WHERE observation_id = entity_observations.id
+                  )
+            `);
+            for (const obs of observationIds) {
+                deleteUnreferencedObservation.run(obs.observation_id);
+            }
 
             const deleteUnreferencedRelation = db.prepare(`
                 DELETE FROM relations
@@ -821,8 +841,12 @@ export const handleForget = (db: Database, args: any) => {
                     entity.entity_id,
                 );
                 if (entityRow && deleted.changes > 0) {
-                    db.prepare('DELETE FROM vec_entities WHERE rowid = ?')
-                        .run(entityRow.rowid);
+                    try {
+                        db.prepare('DELETE FROM vec_entities WHERE rowid = ?')
+                            .run(entityRow.rowid);
+                    } catch {
+                        // Ignore if vector table is unavailable
+                    }
                 }
             }
         });

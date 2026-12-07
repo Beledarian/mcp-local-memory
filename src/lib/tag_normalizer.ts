@@ -306,9 +306,13 @@ export function isCleanEntityName(rawName: string): boolean {
   const name = rawName.trim();
   if (name.length < 2 || name.length > 40) return false;
 
-  // Reject unbalanced/code/markdown/punctuation fragments
-  if (/[()\[\]{}<>`"'\\;,!?&|=$@#%^*~/:]/.test(name)) return false;
-  if (!/^[A-Za-z][A-Za-z0-9 ._-]{0,38}[A-Za-z0-9+]$/.test(name)) return false;
+  // Allow C++ / C# explicitly while rejecting unbalanced/code/markdown/punctuation fragments.
+  // Internal apostrophes (e.g. "Kepler's", "Kepler’s", "O'Reilly") are allowed when followed by a letter;
+  // leading/trailing quotes are rejected.
+  if (name.startsWith("'") || name.endsWith("'") || name.startsWith('’') || name.endsWith('’')) return false;
+  if (/['’](?![A-Za-z])/.test(name)) return false;
+  if (/[()\[\]{}<>`"\\;,!?&|=$@%^*~/:]/.test(name)) return false;
+  if (!/^[A-Za-z](?:[A-Za-z0-9 ._'\u2019-]{0,37}[A-Za-z0-9]|[+#]{1,2})$/.test(name)) return false;
 
   // Reject pure numbers or versions
   if (/^\d+(?:\.\d+)*$/.test(name)) return false;
@@ -322,4 +326,90 @@ export function isCleanEntityName(rawName: string): boolean {
   if (words.length === 1 && TAG_STOPWORDS.has(firstLower)) return false;
 
   return true;
+}
+
+/**
+ * High-precision predicate for read-time filtering of legacy/persisted entities.
+ * Rejects provably corrupt NLP surface fragments while preserving valid manual
+ * technical names such as `Buffer: firm_wages_lo_buffer`, `Shader: Production`,
+ * `C++`, `C#`, `.NET`, `@scope/pkg`, `b2b_logistics.wgsl`, and `UTF-8`.
+ */
+export function isCorruptEntityName(rawName: string): boolean {
+  if (typeof rawName !== 'string') return true;
+  const name = rawName.trim();
+  if (name.length < 2 || name.length > 80) return true;
+
+  // Double quotes or backticks anywhere (e.g. `"Running ANOVA`, `ANOVA"`, `` `jules- ``)
+  if (/["`]/.test(name)) return true;
+
+  // Leading or trailing single quote (e.g. `'Jules - The Omniscient`, `'Deterministic`, `'numpy'`)
+  if (name.startsWith("'") || name.endsWith("'")) return true;
+
+  // Leading hyphen or slash fragments (e.g. `- Multiple Choice`, `/api/health/live`)
+  if (name.startsWith('-') || name.startsWith('/')) return true;
+
+  // Trailing punctuation artifacts (e.g. `API-`, `IO;`, `high-`, `API:`, `2026)`)
+  if (/[-:;.,!?]$/.test(name)) return true;
+
+  // Completely wrapped in outer parens/brackets (e.g. `(BLE)`, `[GPU]`, `(WGSL)`)
+  if (/^\(.*\)$/.test(name) || /^\[.*\]$/.test(name) || /^\{.*\}$/.test(name)) return true;
+
+  // Unbalanced parentheses, brackets, or braces (e.g. `(UHD`, `(SWMR`, `BASE)`, `2026)`)
+  const isUnbalanced = (open: string, close: string) => {
+    let depth = 0;
+    for (const ch of name) {
+      if (ch === open) depth++;
+      else if (ch === close) {
+        depth--;
+        if (depth < 0) return true;
+      }
+    }
+    return depth !== 0;
+  };
+  if (isUnbalanced('(', ')') || isUnbalanced('[', ']') || isUnbalanced('{', '}')) return true;
+
+  // Purely numeric or bare version strings (e.g. `100`, `2026`, `22823`)
+  if (/^\d+(?:\.\d+)*$/.test(name)) return true;
+
+  // Broken fallback project phrases (e.g. `Project is`, `Operation the`)
+  if (/^(?:Project|Operation|Initiative)\s+(?:is|was|are|were|has|have|had|will|can|should|the|a|an|in|on|to|for|of|with)\b/i.test(name)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Canonical Stage-0 sanitizer for auto-extracted NLP entity candidates.
+ * Strips outer wrappers and trailing noise before dedup, tagging, embedding, or DB insert.
+ */
+export function sanitizeExtractedEntity(rawName: string): string | null {
+  if (typeof rawName !== 'string') return null;
+  let cleaned = rawName.trim();
+  if (!cleaned) return null;
+
+  // Strip balanced outer quotes/parens/brackets/markdown emphasis
+  for (let i = 0; i < 2; i++) {
+    if (
+      (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")) ||
+      (cleaned.startsWith('(') && cleaned.endsWith(')')) ||
+      (cleaned.startsWith('[') && cleaned.endsWith(']')) ||
+      (cleaned.startsWith('`') && cleaned.endsWith('`'))
+    ) {
+      cleaned = cleaned.slice(1, -1).trim();
+    }
+  }
+
+  // Strip leading quote/bracket/bullet noise and trailing punctuation (preserving C++ / C#)
+  cleaned = cleaned
+    .replace(/^[`"'*_([{]+/, '')
+    .replace(/[-:;.,!?`"'*_)\]}]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned || isCorruptEntityName(cleaned) || !isCleanEntityName(cleaned)) {
+    return null;
+  }
+  return cleaned;
 }

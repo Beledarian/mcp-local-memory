@@ -1,11 +1,23 @@
 # Test layout
 
-`*.test.ts` files are the authoritative release tests run by `npm test`.
-They use assertions, isolated databases, and non-zero exit codes on failure.
+`tests/*.test.ts` are the authoritative release tests run by `npm test` (via `scripts/run-tests.mjs`).
+Every test uses assertions, isolated in-memory (`createTestDb()`) or temporary databases, neutral fixtures, and non-zero exit codes on failure.
 
-The older `test_*.ts` files are retained as historical/manual diagnostics. They
-are not release gates: several were written as console probes, use obsolete
-import paths, or require optional native vector/model support.
+Test modules:
+
+- `archivist-hygiene.test.ts` — Tag sanitization, changelog TTL, archivist precision gates, and tool profiles.
+- `entity-resolution.test.ts` — Canonical entity resolution, aliases, fuzzy/ending rules, and merges.
+- `graph-entity-matching.test.ts` — Manual entity creation, case normalization, and rename cascades.
+- `graph-surfaces.test.ts` — `read_graph` (alias lookup, provenance-first memories, BFS depth, Mermaid safety, Trap B/C), `context_provider` (ranking, neutral User/Agent lookup, Trap B/C, whole-word matching), and `clustering` (memory-only default, determinism, zero-norm safety).
+- `mcp-contract.test.ts` — End-to-end stdio MCP protocol contract (tools, resources, validation, CLI mutations).
+- `normalize-importance.test.ts` — Importance clamping and normalization maintenance script.
+- `packaging.test.ts` — Publish allowlist and package metadata checks.
+- `privacy.test.ts` — `forget` provenance garbage collection and concurrent enrichment cancellation.
+- `schema.test.ts` — Schema migrations, FTS backfill, and foreign-key cascade safety.
+- `scoring.test.ts` — Recall ranking, bounded familiarity, reinforcement, and lifecycle states.
+- `soul-maintenance.test.ts` — Extension baseline preservation and lifecycle filtering.
+- `transport-dual.test.ts` — Streamable HTTP (`/mcp`), auth hardening, host guard, and legacy SSE toggle.
+- `vector-integration.test.ts` — `sqlite-vec` / FTS fallback integration.
 
 Additional checks:
 

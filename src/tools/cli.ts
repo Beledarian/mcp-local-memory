@@ -121,10 +121,10 @@ Commands:
                             Usage: remember "fact1" "fact2" --tags t1 t2
   
   recall <query>            Search memories.
-                            Usage: recall "python" --limit 5
+                            Usage: recall "python" --limit 5 [--include-outdated] [--debug]
 
   reinforce <id> <signal>   Record confirmed memory feedback.
-                            Signals: used, important, irrelevant, incorrect
+                            Signals: used, important, irrelevant, incorrect, outdated, restore
   
   graph <center?>           View knowledge graph.
                             Usage: graph "Antigravity" --depth 2
@@ -163,10 +163,12 @@ Commands:
   forget <id>               Delete a memory.
 ${extensionHelp}
 Flags:
-  --tags, -t      Tags
-  --limit, -n     Check limit
-  --depth, -d     Graph depth
-  --json, -j      Return JSON
+  --tags, -t            Tags
+  --limit, -n           Check limit
+  --depth, -d           Graph depth (1-10)
+  --json, -j            Return JSON
+  --include-outdated    Include outdated/incorrect memories in recall
+  --debug               Include recall scoring debug info
 `
             }]
         };
@@ -200,10 +202,14 @@ Flags:
             case 'search': {
                 const query = verbs.slice(1).join(' ');
                 if (!query) return { content: [{ type: "text", text: "Usage: recall <query>" }], isError: true };
+                const includeOutdated =
+                    args.include_outdated ?? args.includeOutdated ?? args['include-outdated'];
                 return await core.handleRecall(db, embedder, {
                     query,
                     limit: args.limit,
                     json: args.json,
+                    debug: args.debug,
+                    include_outdated: includeOutdated,
                     startDate: args.startDate,
                     endDate: args.endDate
                 });
@@ -217,7 +223,7 @@ Flags:
                     return {
                         content: [{
                             type: "text",
-                            text: "Usage: reinforce <memory-id> <used|important|irrelevant|incorrect> [--reason text]",
+                            text: "Usage: reinforce <memory-id> <used|important|irrelevant|incorrect|outdated|restore> [--reason text]",
                         }],
                         isError: true,
                     };

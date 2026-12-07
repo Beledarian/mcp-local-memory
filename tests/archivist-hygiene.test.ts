@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import { createTestDb } from './test-helpers.js';
 import {
   extractFallbackTags,
   isChangelogContent,
   isCleanEntityName,
+  sanitizeExtractedEntity,
   sanitizeTag,
   sanitizeTags,
 } from '../src/lib/tag_normalizer.js';
-import { NlpArchivist } from '../src/lib/archivist.js';
-import { handleRecall, handleRememberFact } from '../src/tools/core.js';
+import {
+  CompositeArchivist,
+  getArchivist,
+  LlmArchivist,
+  NlpArchivist,
+  WorkerArchivist,
+} from '../src/lib/archivist.js';
+import { handleForget, handleRecall, handleRememberFact } from '../src/tools/core.js';
 import { handleReadGraph } from '../src/tools/graph_reader.js';
 import { pruneUnusedConversations } from '../src/tools/task_handlers.js';
 import { getEnabledToolSet } from '../src/tools/profiles.js';
@@ -25,7 +32,7 @@ test('tag_normalizer rejects NLP punctuation/stopword/number junk and normalizes
   assert.equal(sanitizeTag('crates/control-'), null);
   assert.equal(sanitizeTag('higher-'), null);
   assert.equal(sanitizeTag('CMA-'), null);
-  assert.equal(sanitizeTag('is Laurin'), null);
+  assert.equal(sanitizeTag('is Kepler'), null);
   assert.equal(sanitizeTag('"unbalanced'), null);
 
   assert.equal(sanitizeTag('Hand-lang'), 'hand-lang');
@@ -39,7 +46,7 @@ test('tag_normalizer rejects NLP punctuation/stopword/number junk and normalizes
 
 test('caller tags >= 3 skip auto-tags except mandatory change-log exemption', () => {
   const durable = extractFallbackTags(
-    'CeoSim runs on Vulkan WGSL on maindor with Rust',
+    'CeoSim runs on Vulkan WGSL on linux-host with Rust',
     ['ceosim', 'vulkan', 'rust'],
     8,
   );
@@ -181,4 +188,310 @@ test('read_graph escapes quotes in FTS lookup and joins by rowid; MemoryClustere
   assert.ok(Array.isArray(clusters));
 
   db.close();
+});
+
+test('NlpArchivist sanitizes extracted entities, rejects "Project is", and supports uppercase/hyphenated projects and compounds', async () => {
+  assert.equal(sanitizeExtractedEntity('"(WGSL)"'), 'WGSL');
+  assert.equal(sanitizeExtractedEntity('"Kepler"'), 'Kepler');
+  assert.equal(sanitizeExtractedEntity('Project is'), null);
+  assert.equal(sanitizeExtractedEntity('100000);'), null);
+  assert.equal(sanitizeExtractedEntity('UTF-8'), 'UTF-8');
+  assert.equal(sanitizeExtractedEntity('API-v2'), 'API-v2');
+  assert.equal(sanitizeExtractedEntity('End-to-end'), 'End-to-end');
+
+  const db = createTestDb();
+  try {
+    const embedder = new NoOpEmbedder();
+    const archivist = new NlpArchivist(db);
+
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Project is ready and uses "(WGSL)" with UTF-8 and API-v2.',
+      tags: ['kepler', 'wgsl', 'encoding'],
+    });
+
+    const names = (
+      db.prepare('SELECT name FROM entities ORDER BY name').all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    assert.ok(!names.includes('Project is'), `Must never extract "Project is": ${JSON.stringify(names)}`);
+    assert.ok(names.includes('WGSL'), `Sanitized wrapper entity WGSL expected: ${JSON.stringify(names)}`);
+    assert.ok(names.includes('UTF-8'), `Hyphenated compound UTF-8 expected: ${JSON.stringify(names)}`);
+    assert.ok(names.includes('API-v2'), `Hyphenated compound API-v2 expected: ${JSON.stringify(names)}`);
+
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Project GPU uses Postgres. Project Alpha-1 runs on Orion.',
+      tags: ['apollo', 'postgres', 'orion'],
+    });
+    const projectNames = (
+      db.prepare("SELECT name FROM entities WHERE type = 'Project' ORDER BY name").all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    assert.ok(projectNames.includes('Project GPU'), `Expected Project GPU in ${JSON.stringify(projectNames)}`);
+    assert.ok(projectNames.includes('Project Alpha-1'), `Expected Project Alpha-1 in ${JSON.stringify(projectNames)}`);
+  } finally {
+    db.close();
+  }
+});
+
+test('NlpArchivist suppresses shadowed sub-spans so "Project Apollo uses WGSL." preserves its relation', async () => {
+  const db = createTestDb();
+  try {
+    const embedder = new NoOpEmbedder();
+    const archivist = new NlpArchivist(db);
+
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Project Apollo uses WGSL.',
+      tags: ['apollo', 'wgsl', 'shaders'],
+    });
+
+    const entities = db.prepare('SELECT name, type, auto_generated FROM entities ORDER BY name').all() as Array<{
+      name: string;
+      type: string;
+      auto_generated: number;
+    }>;
+    assert.deepEqual(entities, [
+      { name: 'Project Apollo', type: 'Project', auto_generated: 1 },
+      { name: 'WGSL', type: 'Concept', auto_generated: 1 },
+    ]);
+
+    const relations = db.prepare('SELECT source, target, relation, auto_generated FROM relations').all() as Array<{
+      source: string;
+      target: string;
+      relation: string;
+      auto_generated: number;
+    }>;
+    assert.deepEqual(relations, [
+      { source: 'Project Apollo', target: 'WGSL', relation: 'uses', auto_generated: 1 },
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test('NlpArchivist rejects multi-clause and mixed-voice relations while keeping clean single-clause passive relations', async () => {
+  const db = createTestDb();
+  try {
+    const embedder = new NoOpEmbedder();
+    const archivist = new NlpArchivist(db);
+
+    // Semicolon clause split
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Kepler uses Postgres; however Vega prefers Orion.',
+      tags: ['kepler', 'postgres', 'vega'],
+    });
+    // Subordinating / contrasting clause splitters
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Apollo uses WGSL, whereas Artemis prefers Postgres.',
+      tags: ['apollo', 'artemis', 'wgsl'],
+    });
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Orion uses Postgres although it is slow.',
+      tags: ['orion', 'postgres', 'perf'],
+    });
+    // Mixed passive + active allowlisted patterns in same sentence
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'WGSL is used by Vega and requires WGSL.',
+      tags: ['vega', 'wgsl', 'mixed'],
+    });
+
+    const badRels = db.prepare('SELECT * FROM relations').all();
+    assert.equal(badRels.length, 0, `Multi-clause / mixed-voice sentences must not emit relations: ${JSON.stringify(badRels)}`);
+
+    // Clean single-clause passive voice still works
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Postgres is used by Ada.',
+      tags: ['ada', 'postgres', 'db'],
+    });
+    const passiveRels = db.prepare('SELECT source, target, relation FROM relations').all();
+    assert.deepEqual(passiveRels, [
+      { source: 'Ada', target: 'Postgres', relation: 'uses' },
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test('LlmArchivist records observation provenance in entity_observations + memory_observations, sanitizes tags, uses resolvedEntityMap, and cleans up on handleForget', async () => {
+  const db = createTestDb();
+  const prevModel = process.env.OLLAMA_MODEL;
+  const prevTimeout = process.env.OLLAMA_TIMEOUT_MS;
+  process.env.OLLAMA_MODEL = 'qwen-test';
+  process.env.OLLAMA_TIMEOUT_MS = '5000';
+
+  const capturedBodies: any[] = [];
+  const capturedSignals: any[] = [];
+  let payloadIdx = 0;
+  const payloads = [
+    {
+      importance: 0.75,
+      entities: [
+        { name: 'Artemis', type: 'Project', observations: ['uses WGSL kernels', 'shared fact'] },
+        { name: 'Kepler', type: 'Organization', observations: ['maintains Artemis'] },
+        { name: 'Keplers', type: 'Person', observations: ['lead researcher'] },
+      ],
+      relations: [
+        { source: 'Keplers', target: 'Artemis', relation: 'works_on' },
+      ],
+    },
+    {
+      importance: 0.65,
+      entities: [
+        { name: 'Artemis', type: 'Project', observations: ['shared fact', 'runs on Orion'] },
+      ],
+      relations: [],
+    },
+  ];
+
+  const fetchMock = mock.method(globalThis, 'fetch', async (_url: any, init: any) => {
+    capturedBodies.push(JSON.parse(init?.body || '{}'));
+    capturedSignals.push(init?.signal);
+    const body = payloads[payloadIdx++];
+    return {
+      ok: true,
+      json: async () => ({ response: JSON.stringify(body) }),
+    } as any;
+  });
+
+  try {
+    const embedder = new NoOpEmbedder();
+    const archivist = new LlmArchivist(db, 'http://localhost:0/api/generate');
+
+    const res1 = await handleRememberFact(db, embedder, archivist, {
+      text: 'Keplers works on Artemis for Kepler.',
+      tags: ['(BAD', 'artemis'],
+    });
+    const mem1 = res1.content[0].text.match(/ID: ([0-9a-f-]+)/)?.[1];
+    assert.ok(mem1);
+
+    // Check Ollama model & AbortSignal were sent
+    assert.equal(capturedBodies[0].model, 'qwen-test');
+    assert.ok(capturedSignals[0] instanceof AbortSignal);
+
+    // Entities JSON column must stay '[]'; observations must live in entity_observations with auto_generated=1
+    const artemis = db.prepare("SELECT id, observations, auto_generated FROM entities WHERE name = 'Artemis'").get() as any;
+    assert.equal(artemis.observations, '[]');
+    assert.equal(artemis.auto_generated, 1);
+
+    const obsRows1 = db.prepare(
+      'SELECT content, auto_generated FROM entity_observations WHERE entity_id = ? ORDER BY content',
+    ).all(artemis.id) as Array<{ content: string; auto_generated: number }>;
+    assert.deepEqual(obsRows1, [
+      { content: 'shared fact', auto_generated: 1 },
+      { content: 'uses WGSL kernels', auto_generated: 1 },
+    ]);
+
+    const memObsCount1 = (
+      db.prepare('SELECT COUNT(*) AS n FROM memory_observations WHERE memory_id = ?').get(mem1) as { n: number }
+    ).n;
+    assert.equal(memObsCount1, 4);
+
+    // Step 4 relation endpoint must use Step 2 resolvedEntityMap ('Keplers' Person, NOT colliding with 'Kepler' Org)
+    const rels = db.prepare('SELECT source, target, relation FROM relations').all();
+    assert.deepEqual(rels, [
+      { source: 'Keplers', target: 'Artemis', relation: 'works_on' },
+    ]);
+
+    // Step 3 tags must be sanitized and exclude corrupt '(BAD'
+    const mem1Row = db.prepare('SELECT tags FROM memories WHERE id = ?').get(mem1) as { tags: string };
+    const mem1Tags = JSON.parse(mem1Row.tags) as string[];
+    assert.ok(!mem1Tags.includes('(BAD'), `Corrupt tag must be stripped: ${JSON.stringify(mem1Tags)}`);
+    assert.ok(mem1Tags.includes('artemis'));
+
+    // Second memory shares 'shared fact' and adds 'runs on Orion' on existing entity Artemis
+    const res2 = await handleRememberFact(db, embedder, archivist, {
+      text: 'Artemis runs on Orion.',
+      tags: ['artemis', 'orion'],
+    });
+    const mem2 = res2.content[0].text.match(/ID: ([0-9a-f-]+)/)?.[1];
+    assert.ok(mem2);
+
+    // Forget mem1: 'uses WGSL kernels' and 'Keplers'/'Kepler' are deleted, 'shared fact' & 'runs on Orion' survive
+    handleForget(db, { memory_id: mem1 });
+    const remainingObsAfter1 = (
+      db.prepare('SELECT content FROM entity_observations WHERE entity_id = ? ORDER BY content').all(artemis.id) as Array<{ content: string }>
+    ).map((r) => r.content);
+    assert.deepEqual(remainingObsAfter1, ['runs on Orion', 'shared fact']);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM entities WHERE name = 'Keplers'").get().n, 0);
+
+    // Forget mem2: all remaining auto-generated observations and Artemis entity are cleanly removed
+    handleForget(db, { memory_id: mem2 });
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM entity_observations').get() as { n: number }).n, 0);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM memory_observations').get() as { n: number }).n, 0);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM entities').get() as { n: number }).n, 0);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM relations').get() as { n: number }).n, 0);
+  } finally {
+    fetchMock.mock.restore();
+    if (prevModel === undefined) delete process.env.OLLAMA_MODEL;
+    else process.env.OLLAMA_MODEL = prevModel;
+    if (prevTimeout === undefined) delete process.env.OLLAMA_TIMEOUT_MS;
+    else process.env.OLLAMA_TIMEOUT_MS = prevTimeout;
+    db.close();
+  }
+});
+
+test('getArchivist falls back to in-thread archivist when USE_WORKER=true on :memory: DB', async () => {
+  const db = createTestDb();
+  const prevUseWorker = process.env.USE_WORKER;
+  const prevStrategy = process.env.ARCHIVIST_STRATEGY;
+  process.env.USE_WORKER = 'true';
+  process.env.ARCHIVIST_STRATEGY = 'nlp';
+
+  const warnings: string[] = [];
+  const warnMock = mock.method(console, 'warn', (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+  });
+
+  try {
+    const archivist = getArchivist(db);
+    assert.ok(!(archivist instanceof WorkerArchivist), 'Must not spawn WorkerArchivist for :memory: DB');
+    assert.ok(archivist instanceof CompositeArchivist, 'Should fall back to in-thread CompositeArchivist');
+    assert.ok(
+      warnings.some((w) => w.includes('in-memory')),
+      `Expected warning about in-memory DB fallback, got: ${JSON.stringify(warnings)}`,
+    );
+
+    // Verify fallback archivist processes facts against the :memory: DB cleanly
+    const embedder = new NoOpEmbedder();
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Vega uses Postgres.',
+      tags: ['vega', 'postgres', 'db'],
+    });
+    const rels = db.prepare('SELECT source, target, relation FROM relations').all();
+    assert.deepEqual(rels, [{ source: 'Vega', target: 'Postgres', relation: 'uses' }]);
+  } finally {
+    warnMock.mock.restore();
+    if (prevUseWorker === undefined) delete process.env.USE_WORKER;
+    else process.env.USE_WORKER = prevUseWorker;
+    if (prevStrategy === undefined) delete process.env.ARCHIVIST_STRATEGY;
+    else process.env.ARCHIVIST_STRATEGY = prevStrategy;
+    db.close();
+  }
+});
+
+test('sanitizeExtractedEntity and NlpArchivist preserve possessives (Kepler\'s, O\'Reilly) and C++/C#', async () => {
+  assert.equal(isCleanEntityName("Kepler's"), true);
+  assert.equal(isCleanEntityName("Kepler’s"), true);
+  assert.equal(isCleanEntityName("O'Reilly"), true);
+  assert.equal(isCleanEntityName('C++'), true);
+  assert.equal(isCleanEntityName('C#'), true);
+  assert.equal(isCleanEntityName("'Quoted"), false);
+  assert.equal(isCleanEntityName("Quoted'"), false);
+
+  const db = createTestDb();
+  try {
+    db.prepare(`
+      INSERT INTO entities(id, name, type, observations, auto_generated)
+      VALUES ('e-kepler', 'Kepler', 'Organization', '[]', 0)
+    `).run();
+    const archivist = new NlpArchivist(db);
+    db.prepare(`INSERT INTO memories(id, content, tags) VALUES ('m-poss', ?, '[]')`).run("Kepler's uses Postgres daily.");
+    await archivist.process("Kepler's uses Postgres daily.", 'm-poss');
+    const rels = db.prepare('SELECT source, target, relation FROM relations').all();
+    assert.deepEqual(rels, [{ source: 'Kepler', target: 'Postgres', relation: 'uses' }]);
+
+    db.prepare(`INSERT INTO memories(id, content, tags) VALUES ('m-neg-hate', 'Apollo does not hate Postgres.', '[]')`).run();
+    await archivist.process('Apollo does not hate Postgres.', 'm-neg-hate');
+    const hateRels = db.prepare("SELECT * FROM relations WHERE relation = 'hates'").all();
+    assert.equal(hateRels.length, 0);
+  } finally {
+    db.close();
+  }
 });

@@ -117,6 +117,58 @@ test("ending rule keeps unrelated names apart", withDb(async (db) => {
   assert.equal(endingBetween("HTTP", "HTTPS"), null);
 }));
 
+test("ending rule blocks bare suffixes on Person names while keeping apostrophe possessives", withDb(async (db) => {
+  for (const [name, type] of [
+    ["Peter", "Person"],
+    ["Hans", "Person"],
+    ["Gate", "Person"],
+    ["Alice", "Person"],
+    ["Orion", "Person"],
+  ]) {
+    await handleCreateEntity(db, { name, type });
+  }
+
+  assert.equal(auto(db, "Peters", "Person"), undefined);
+  assert.equal(auto(db, "Peters", "Concept"), undefined);
+  assert.equal(auto(db, "Hansen", "Person"), undefined);
+  assert.equal(auto(db, "Hansen", "Concept"), undefined);
+  assert.equal(auto(db, "Gates", "Person"), undefined);
+  assert.equal(auto(db, "Gates", "Concept"), undefined);
+
+  assert.equal(auto(db, "Alice's", "Person"), "Alice");
+  assert.equal(auto(db, "Alice’s", "Person"), "Alice");
+  assert.equal(auto(db, "Alice's", "Concept"), "Alice");
+  assert.equal(auto(db, "Orion's", "Person"), "Orion");
+
+  // Reverse storage order (Peters stored first) must also stay apart.
+  await handleCreateEntity(db, { name: "Peters", type: "Person" });
+  assert.equal(resolveEntity(db, "Peter", { type: "Person", heuristics: true, excludeId: findEntity(db, "Peter")!.id }), undefined);
+}));
+
+test("ending rule never stems NEVER_STEM_PLURALS like Window/Windows", withDb(async (db) => {
+  await handleCreateEntity(db, { name: "Window", type: "Concept" });
+  await handleCreateEntity(db, { name: "Postgres", type: "Technology" });
+  await handleCreateEntity(db, { name: "Kubernetes", type: "Technology" });
+  await handleCreateEntity(db, { name: "Serverless", type: "Technology" });
+
+  assert.equal(auto(db, "Windows", "Concept"), undefined);
+  assert.equal(auto(db, "Windows", "Technology"), undefined);
+  // Under Concept (where fuzzy is excluded), ending rule must not stem NEVER_STEM_PLURALS.
+  assert.equal(auto(db, "Postgre", "Concept"), undefined);
+  assert.equal(auto(db, "Kubernete", "Concept"), undefined);
+  assert.equal(auto(db, "Serverles", "Concept"), undefined);
+
+  // Reverse direction: Windows stored first must not absorb Window.
+  await handleCreateEntity(db, { name: "Windows", type: "Technology" });
+  const windowRow = findEntity(db, "Window")!;
+  assert.equal(
+    resolveEntity(db, "Window", { type: "Technology", heuristics: true, excludeId: windowRow.id }),
+    undefined,
+  );
+  // Explicit possessive on Windows still resolves to Windows.
+  assert.equal(auto(db, "Windows's", "Technology"), "Windows");
+}));
+
 // ---------------------------------------------------------------------------
 // Fuzzy rule (automatic extraction)
 // ---------------------------------------------------------------------------
@@ -147,6 +199,28 @@ test("fuzzy rule keeps short names, phrases, identifiers, people and other types
   assert.equal(auto(db, "Zorvalath", "Person"), undefined);
   assert.equal(auto(db, "Postgras", "Organization"), undefined);
   assert.equal(resolveEntity(db, "Postgras", { heuristics: true }), undefined); // unknown type
+}));
+
+test("fuzzy rule blocks Concept/Trait/Entity types, CamelCase/PascalCase, and hyphenated tokens", withDb(async (db) => {
+  for (const [name, type] of [
+    ["Context", "Concept"],
+    ["Transaction", "Concept"],
+    ["Resilient", "Trait"],
+    ["Sentinel", "Entity"],
+    ["BufferA", "Resource"],
+    ["FirmWagesLo", "Resource"],
+    ["alpha-one", "Technology"],
+  ]) {
+    await handleCreateEntity(db, { name, type });
+  }
+
+  assert.equal(auto(db, "Content", "Concept"), undefined);
+  assert.equal(auto(db, "Translation", "Concept"), undefined);
+  assert.equal(auto(db, "Resilienz", "Trait"), undefined);
+  assert.equal(auto(db, "Sentinal", "Entity"), undefined);
+  assert.equal(auto(db, "BufferB", "Resource"), undefined);
+  assert.equal(auto(db, "FirmWagesHi", "Resource"), undefined);
+  assert.equal(auto(db, "alpha-onx", "Technology"), undefined);
 }));
 
 test("ENTITY_FUZZY_MATCH=0 disables the fuzzy rule", withDb(async (db) => {

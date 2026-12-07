@@ -128,6 +128,18 @@ export function createServer(): Server {
                 name: "Turn Context",
                 description: "Dynamic mid-conversation refresh of active tasks, entities, and recent activity.",
                 mimeType: "text/plain",
+            },
+            {
+                uri: "memory://tasks",
+                name: "Tasks",
+                description: "Global tasks checklist (use memory://tasks-{conversation_id} for conversation-scoped tasks).",
+                mimeType: "text/plain",
+            },
+            {
+                uri: "memory://todos",
+                name: "Todos",
+                description: "Pending and recently completed todo items.",
+                mimeType: "text/plain",
             }
         ]
     };

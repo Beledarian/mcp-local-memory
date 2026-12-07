@@ -19,14 +19,27 @@ export const ENDING_MIN_ACRONYM_BASE = 3; // API/APIs, lowercase "s" only
 const ENDINGS = ["'s", "’s", "'", "es", "en", "s", "n"];
 /** Ambiguous (List/Listen, Date/Daten): only with equal types. */
 const STRICT_TYPE_ENDINGS = new Set(["en", "n"]);
+/** Person names only merge on explicit apostrophe possessives (never Peter/Peters or Hans/Hansen). */
+const POSSESSIVE_ENDINGS = new Set(["'s", "’s", "'"]);
+/** Proper nouns / technical names whose trailing 's' is part of the name, never a plural. */
+const NEVER_STEM_PLURALS = new Set([
+    "windows",
+    "linux",
+    "macos",
+    "kubernetes",
+    "postgres",
+    "serverless",
+]);
 
 /** Shorter name < 7 chars: no fuzzy; 7-10: 1 edit; >= 11: 2 edits. */
 export const FUZZY_ONE_EDIT_MIN_LEN = 7;
 export const FUZZY_TWO_EDIT_MIN_LEN = 11;
 export const FUZZY_PREFIX_LEN = 3;
-/** Phrases and identifiers (`lo_buffer`/`hi_buffer`) are never fuzzy-matched. */
-const NOT_SINGLE_TOKEN = /[\s_:/.\d]/;
-const FUZZY_EXCLUDED_TYPES = new Set(["person"]);
+/** Phrases, hyphenated codes, and identifiers (`lo_buffer`/`hi_buffer`) are never fuzzy-matched. */
+const NOT_SINGLE_TOKEN = /[\s_:/.\d-]/;
+/** Mixed-case / CamelCase / PascalCase / multi-upper tokens (`BufferA`/`BufferB`, `FirmWagesLo`/`FirmWagesHi`). */
+const MIXED_OR_MULTI_UPPER = /[a-z][A-Z]|[A-Z]{2,}/;
+const FUZZY_EXCLUDED_TYPES = new Set(["person", "concept", "trait", "entity"]);
 
 export type MatchRule = 'exact' | 'normalized' | 'alias' | 'ending' | 'fuzzy';
 
@@ -65,6 +78,8 @@ export function isFuzzyEnabled(): boolean {
 
 const isUnknownType = (t: string | null | undefined) =>
     !t || !t.trim() || t.trim().toLowerCase() === 'unknown';
+const isPersonType = (t: string | null | undefined) =>
+    (t ?? '').trim().toLowerCase() === 'person';
 /** NLP fallback types ("Keplers" comes out as Concept); like Unknown in typesCompatible only. */
 const WEAK_TYPES = new Set(['concept', 'entity']);
 const isWeakType = (t: string | null | undefined) =>
@@ -179,8 +194,18 @@ function resolveByEnding(db: Database, key: string, opts: ResolveOptions): Resol
         ).all(...candidates) as EntityRow[],
         opts.excludeId,
     ).filter((row) => {
-        const ending = endingBetween(key, normalizeEntityName(row.name));
+        const other = normalizeEntityName(row.name);
+        const ending = endingBetween(key, other);
         if (!ending) return false;
+        if ((isPersonType(opts.type) || isPersonType(row.type)) && !POSSESSIVE_ENDINGS.has(ending)) {
+            return false;
+        }
+        if (
+            !POSSESSIVE_ENDINGS.has(ending) &&
+            (NEVER_STEM_PLURALS.has(key.toLowerCase()) || NEVER_STEM_PLURALS.has(other.toLowerCase()))
+        ) {
+            return false;
+        }
         return STRICT_TYPE_ENDINGS.has(ending)
             ? typesEqual(opts.type, row.type)
             : typesCompatible(opts.type, row.type);
@@ -199,7 +224,7 @@ function resolveByFuzzy(db: Database, key: string, opts: ResolveOptions): Resolv
     if (!isFuzzyEnabled()) return undefined;
     // Fuzzy needs a concrete, matching type and never merges people (Christina/Christine).
     if (isUnknownType(opts.type) || FUZZY_EXCLUDED_TYPES.has(opts.type!.trim().toLowerCase())) return undefined;
-    if (NOT_SINGLE_TOKEN.test(key) || key.length < FUZZY_ONE_EDIT_MIN_LEN) return undefined;
+    if (NOT_SINGLE_TOKEN.test(key) || MIXED_OR_MULTI_UPPER.test(key) || key.length < FUZZY_ONE_EDIT_MIN_LEN) return undefined;
 
     const prefix = key.slice(0, FUZZY_PREFIX_LEN);
     const upper = prefix + String.fromCodePoint(0x10ffff);
@@ -217,7 +242,7 @@ function resolveByFuzzy(db: Database, key: string, opts: ResolveOptions): Resolv
     for (const row of rows) {
         if (!typesEqual(opts.type, row.type)) continue;
         const other = normalizeEntityName(row.name);
-        if (NOT_SINGLE_TOKEN.test(other)) continue;
+        if (NOT_SINGLE_TOKEN.test(other) || MIXED_OR_MULTI_UPPER.test(other)) continue;
         if (other.slice(0, FUZZY_PREFIX_LEN).toLowerCase() !== prefix.toLowerCase()) continue;
         const allowed = allowedEdits(Math.min(key.length, other.length));
         if (!allowed || Math.abs(key.length - other.length) > allowed) continue;
@@ -320,18 +345,51 @@ export function mergeEntities(db: Database, sourceId: string, targetId: string):
     // Old rows go now; ON DELETE CASCADE removes their memory_relations copies.
     db.prepare('DELETE FROM relations WHERE source = ? OR target = ?').run(S, S);
 
-    // 2. Observations (table + legacy JSON column), de-duplicated by content.
+    // 2. Observations (table + legacy JSON column on both source & target), de-duplicated by content.
     db.prepare('UPDATE entity_observations SET entity_id = ? WHERE entity_id = ?').run(targetId, sourceId);
-    let legacy: unknown = [];
-    try { legacy = JSON.parse(source.observations || '[]'); } catch { legacy = []; }
-    if (Array.isArray(legacy)) {
-        const ins = db.prepare(`
-            INSERT INTO entity_observations(entity_id, content)
-            SELECT ?, ? WHERE NOT EXISTS (
-                SELECT 1 FROM entity_observations WHERE entity_id = ? AND content = ?
-            )
-        `);
-        for (const o of legacy) if (typeof o === 'string' && o.trim()) ins.run(targetId, o, targetId, o);
+    const insLegacy = db.prepare(`
+        INSERT INTO entity_observations(entity_id, content, auto_generated)
+        SELECT ?, ?, ? WHERE NOT EXISTS (
+            SELECT 1 FROM entity_observations WHERE entity_id = ? AND content = ?
+        )
+    `);
+    for (const row of [source, target]) {
+        let legacy: unknown = [];
+        try { legacy = JSON.parse(row.observations || '[]'); } catch { legacy = []; }
+        if (Array.isArray(legacy)) {
+            const autoGen = row.auto_generated ?? 0;
+            for (const o of legacy) {
+                if (typeof o === 'string' && o.trim()) {
+                    insLegacy.run(targetId, o, autoGen, targetId, o);
+                }
+            }
+        }
+    }
+    // Preserve manual provenance if any duplicate copy of the observation was manually authored.
+    db.prepare(`
+        UPDATE entity_observations
+        SET auto_generated = 0
+        WHERE entity_id = ? AND content IN (
+            SELECT content FROM entity_observations WHERE entity_id = ? AND auto_generated = 0
+        )
+    `).run(targetId, targetId);
+    // Preserve multi-memory observation provenance before deleting duplicate observation rows.
+    try {
+        db.prepare(`
+            INSERT OR IGNORE INTO memory_observations(memory_id, observation_id)
+            SELECT mo.memory_id, keeper.min_id
+            FROM memory_observations mo
+            JOIN entity_observations dup ON dup.id = mo.observation_id
+            JOIN (
+                SELECT content, MIN(id) AS min_id
+                FROM entity_observations
+                WHERE entity_id = ?
+                GROUP BY content
+            ) keeper ON keeper.content = dup.content
+            WHERE dup.entity_id = ? AND dup.id != keeper.min_id
+        `).run(targetId, targetId);
+    } catch {
+        // Ignore on minimal pre-migration schemas without memory_observations
     }
     db.prepare(`
         DELETE FROM entity_observations
@@ -352,14 +410,21 @@ export function mergeEntities(db: Database, sourceId: string, targetId: string):
     db.prepare('DELETE FROM entity_aliases WHERE entity_id = ? AND alias = ?')
         .run(targetId, normalizeEntityName(T));
 
-    // 5. Target metadata: keep the stronger signal, curated after a manual merge.
+    // 5. Target metadata: keep the stronger signal, upgrade Unknown only from a concrete source type,
+    // clear legacy JSON observations, and mark curated after a manual merge.
+    const concreteSourceType = !isUnknownType(source.type) ? source.type : null;
     db.prepare(`
         UPDATE entities SET
             importance = MAX(COALESCE(importance, 0.5), ?),
-            type = CASE WHEN type IS NULL OR trim(type) = '' OR lower(type) = 'unknown' THEN ? ELSE type END,
+            type = CASE
+                WHEN (type IS NULL OR trim(type) = '' OR lower(type) = 'unknown') AND ? IS NOT NULL
+                THEN ?
+                ELSE type
+            END,
+            observations = '[]',
             auto_generated = 0
         WHERE id = ?
-    `).run(source.importance ?? 0.5, source.type, targetId);
+    `).run(source.importance ?? 0.5, concreteSourceType, concreteSourceType, targetId);
 
     // 6. Source embedding, then the source itself (last: cascades fire immediately).
     try { db.prepare('DELETE FROM vec_entities WHERE rowid = ?').run(source.rowid); } catch { /* no vector table */ }
