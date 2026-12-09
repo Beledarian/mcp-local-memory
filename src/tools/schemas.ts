@@ -23,7 +23,8 @@ export const RecallArgsSchema = z.object({
     endDate: z.string().optional(),
     json: z.coerce.boolean().optional(),
     debug: z.coerce.boolean().optional(),
-    include_outdated: z.coerce.boolean().optional()
+    include_outdated: z.coerce.boolean().optional(),
+    include_changelogs: z.coerce.boolean().optional()
 });
 
 export const ReinforceMemoryArgsSchema = z.object({

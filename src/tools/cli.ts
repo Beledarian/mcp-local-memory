@@ -121,10 +121,10 @@ Commands:
                             Usage: remember "fact1" "fact2" --tags t1 t2
   
   recall <query>            Search memories.
-                            Usage: recall "python" --limit 5
+                            Usage: recall "python" --limit 5 [--include-outdated] [--debug]
 
   reinforce <id> <signal>   Record confirmed memory feedback.
-                            Signals: used, important, irrelevant, incorrect
+                            Signals: used, important, irrelevant, incorrect, outdated, restore
   
   graph <center?>           View knowledge graph.
                             Usage: graph "Antigravity" --depth 2
@@ -163,10 +163,12 @@ Commands:
   forget <id>               Delete a memory.
 ${extensionHelp}
 Flags:
-  --tags, -t      Tags
-  --limit, -n     Check limit
-  --depth, -d     Graph depth
-  --json, -j      Return JSON
+  --tags, -t            Tags
+  --limit, -n           Check limit
+  --depth, -d           Graph depth (1-10)
+  --json, -j            Return JSON
+  --include-outdated    Include outdated/incorrect memories in recall
+  --debug               Include recall scoring debug info
 `
             }]
         };
@@ -184,10 +186,15 @@ Flags:
                 const tags = Array.isArray(args.tags) ? args.tags : (args.tags ? [args.tags] : []);
 
                 if (inputs.length === 1) {
-                    return await core.handleRememberFact(db, embedder, archivist, { text: inputs[0], tags });
-                } else {
-                    const facts = inputs.map((text: string) => ({ text, tags }));
+                    return await core.handleRememberFact(db, embedder, archivist, { text: String(inputs[0]), tags });
+                } else if (args.batch || inputs.every((s: any) => String(s).includes(' '))) {
+                    // Explicit --batch or multiple quoted multi-word facts
+                    const facts = inputs.map((text: string) => ({ text: String(text), tags }));
                     return await core.handleRememberFacts(db, embedder, archivist, { facts });
+                } else {
+                    // Unquoted sentence words: join into a single fact instead of creating N 1-word rows
+                    const combined = inputs.map((s: any) => String(s)).join(' ');
+                    return await core.handleRememberFact(db, embedder, archivist, { text: combined, tags });
                 }
             }
 
@@ -195,10 +202,14 @@ Flags:
             case 'search': {
                 const query = verbs.slice(1).join(' ');
                 if (!query) return { content: [{ type: "text", text: "Usage: recall <query>" }], isError: true };
+                const includeOutdated =
+                    args.include_outdated ?? args.includeOutdated ?? args['include-outdated'];
                 return await core.handleRecall(db, embedder, {
                     query,
                     limit: args.limit,
                     json: args.json,
+                    debug: args.debug,
+                    include_outdated: includeOutdated,
                     startDate: args.startDate,
                     endDate: args.endDate
                 });
@@ -212,7 +223,7 @@ Flags:
                     return {
                         content: [{
                             type: "text",
-                            text: "Usage: reinforce <memory-id> <used|important|irrelevant|incorrect> [--reason text]",
+                            text: "Usage: reinforce <memory-id> <used|important|irrelevant|incorrect|outdated|restore> [--reason text]",
                         }],
                         isError: true,
                     };
@@ -280,7 +291,7 @@ Flags:
                     const resolvedId = resolveTaskOrTodoId(db, 'todos', selector);
                     if (!resolvedId) return { content: [{ type: "text", text: `Todo "${selector}" not found.` }], isError: true };
                     
-                    return taskHandlers.handleCompleteTodo(db, { id: resolvedId });
+                    return await taskHandlers.handleCompleteTodo(db, { id: resolvedId }, embedder, archivist);
                 }
                 return { content: [{ type: "text", text: "Unknown todo command. Try: add, list, done" }], isError: true };
             }

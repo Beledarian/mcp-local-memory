@@ -282,3 +282,116 @@ test("forget preserves a manually created entity", async () => {
     db.close();
   }
 });
+
+test("forget garbage-collects auto-generated observations only after last source memory while preserving manual ones", () => {
+  const db = createTestDb();
+  try {
+    db.prepare(`
+      INSERT INTO memories(id, content, tags)
+      VALUES
+        ('m-obs-1', 'Artemis runs on Vulkan.', '[]'),
+        ('m-obs-2', 'Artemis runs on Vulkan smoothly.', '[]')
+    `).run();
+    db.prepare(`
+      INSERT INTO entities(id, name, type, observations, auto_generated)
+      VALUES ('artemis', 'Artemis', 'Project', '[]', 1)
+    `).run();
+    const autoObs = db.prepare(`
+      INSERT INTO entity_observations(entity_id, content, auto_generated)
+      VALUES ('artemis', 'Runs on Vulkan', 1)
+    `).run();
+    const manualObs = db.prepare(`
+      INSERT INTO entity_observations(entity_id, content, auto_generated)
+      VALUES ('artemis', 'Manually reaffirmed fact', 0)
+    `).run();
+    for (const memId of ["m-obs-1", "m-obs-2"]) {
+      db.prepare("INSERT INTO memory_entities(memory_id, entity_id) VALUES (?, 'artemis')").run(memId);
+      db.prepare("INSERT INTO memory_observations(memory_id, observation_id) VALUES (?, ?)").run(memId, autoObs.lastInsertRowid);
+    }
+
+    // Forgetting first memory preserves shared auto-generated observation
+    handleForget(db, { memory_id: "m-obs-1" });
+    assert.equal(
+      db.prepare("SELECT COUNT(*) FROM entity_observations WHERE id = ?").pluck().get(autoObs.lastInsertRowid),
+      1,
+    );
+
+    // Forgetting last memory deletes auto-generated observation, keeps manual observation and entity
+    handleForget(db, { memory_id: "m-obs-2" });
+    assert.equal(
+      db.prepare("SELECT COUNT(*) FROM entity_observations WHERE id = ?").pluck().get(autoObs.lastInsertRowid),
+      0,
+    );
+    assert.equal(
+      db.prepare("SELECT COUNT(*) FROM entity_observations WHERE id = ?").pluck().get(manualObs.lastInsertRowid),
+      1,
+    );
+    assert.equal(
+      db.prepare("SELECT COUNT(*) FROM entities WHERE id = 'artemis'").pluck().get(),
+      1,
+    );
+
+    // Purely auto-generated entity with only auto-generated observations is fully GC'd
+    db.prepare("INSERT INTO memories(id, content, tags) VALUES ('m-obs-3', 'Vega is fast.', '[]')").run();
+    db.prepare("INSERT INTO entities(id, name, type, observations, auto_generated) VALUES ('vega', 'Vega', 'Project', '[]', 1)").run();
+    const vegaObs = db.prepare("INSERT INTO entity_observations(entity_id, content, auto_generated) VALUES ('vega', 'Fast kernel', 1)").run();
+    db.prepare("INSERT INTO memory_entities(memory_id, entity_id) VALUES ('m-obs-3', 'vega')").run();
+    db.prepare("INSERT INTO memory_observations(memory_id, observation_id) VALUES ('m-obs-3', ?)").run(vegaObs.lastInsertRowid);
+
+    handleForget(db, { memory_id: "m-obs-3" });
+    assert.equal(db.prepare("SELECT COUNT(*) FROM entity_observations WHERE entity_id = 'vega'").pluck().get(), 0);
+    assert.equal(db.prepare("SELECT COUNT(*) FROM entities WHERE id = 'vega'").pluck().get(), 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("mergeEntities preserves multi-memory observation provenance when deduplicating observations", async () => {
+  const { mergeEntities } = await import("../src/lib/entity_resolution.js");
+  const db = createTestDb();
+  try {
+    db.prepare(`
+      INSERT INTO memories(id, content, tags)
+      VALUES
+        ('m-merge-1', 'Kepler uses WGSL.', '[]'),
+        ('m-merge-2', 'KeplerV2 uses WGSL.', '[]')
+    `).run();
+    db.prepare(`
+      INSERT INTO entities(id, name, type, observations, auto_generated)
+      VALUES
+        ('e-k1', 'Kepler', 'Project', '[]', 1),
+        ('e-k2', 'KeplerV2', 'Project', '[]', 1)
+    `).run();
+    const obs1 = db.prepare(`
+      INSERT INTO entity_observations(entity_id, content, auto_generated)
+      VALUES ('e-k1', 'uses WGSL', 1)
+    `).run();
+    const obs2 = db.prepare(`
+      INSERT INTO entity_observations(entity_id, content, auto_generated)
+      VALUES ('e-k2', 'uses WGSL', 1)
+    `).run();
+    db.prepare("INSERT INTO memory_entities(memory_id, entity_id) VALUES ('m-merge-1', 'e-k1'), ('m-merge-2', 'e-k2')").run();
+    db.prepare("INSERT INTO memory_observations(memory_id, observation_id) VALUES ('m-merge-1', ?), ('m-merge-2', ?)").run(
+      obs1.lastInsertRowid,
+      obs2.lastInsertRowid,
+    );
+
+    mergeEntities(db, "e-k2", "e-k1");
+
+    // Forgetting m-merge-1 must keep 'uses WGSL' because m-merge-2 still supports it
+    handleForget(db, { memory_id: "m-merge-1" });
+    assert.equal(
+      db.prepare("SELECT COUNT(*) FROM entity_observations WHERE entity_id = 'e-k1' AND content = 'uses WGSL'").pluck().get(),
+      1,
+    );
+
+    // Forgetting m-merge-2 removes the now-unreferenced auto-generated observation
+    handleForget(db, { memory_id: "m-merge-2" });
+    assert.equal(
+      db.prepare("SELECT COUNT(*) FROM entity_observations WHERE entity_id = 'e-k1'").pluck().get(),
+      0,
+    );
+  } finally {
+    db.close();
+  }
+});

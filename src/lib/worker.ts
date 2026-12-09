@@ -14,20 +14,24 @@ const archivist = getArchivist(db, async (text) => {
 });
 
 if (parentPort) {
-    parentPort.on('message', async (task: {
+    let queue: Promise<void> = Promise.resolve();
+
+    parentPort.on('message', (task: {
         taskId: string;
         text: string;
         memoryId?: string;
     }) => {
-        try {
-            await archivist.process(task.text, task.memoryId);
-            parentPort?.postMessage({ taskId: task.taskId });
-        } catch (err: any) {
-            console.error("[Worker] Error:", err);
-            parentPort?.postMessage({
-                taskId: task.taskId,
-                error: err?.message ?? String(err),
-            });
-        }
+        queue = queue.then(async () => {
+            try {
+                await archivist.process(task.text, task.memoryId);
+                parentPort?.postMessage({ taskId: task.taskId });
+            } catch (err: any) {
+                console.error("[Worker] Error:", err);
+                parentPort?.postMessage({
+                    taskId: task.taskId,
+                    error: err?.message ?? String(err),
+                });
+            }
+        });
     });
 }

@@ -6,7 +6,7 @@ import { z } from "zod";
 
 export const REMEMBER_FACT_TOOL: any = {
   name: "remember_fact",
-  description: "Save an important fact or piece of information to long-term memory. **USE THIS TOOL FREQUENTLY AND PROACTIVELY** whenever the user shares anything worth remembering for future sessions—preferences, projects, goals, decisions, context, etc. Don't wait to be asked; if it seems important, save it immediately. **Automatically extracts entities and relations from saved facts** using the configured archivist strategy (NLP=free, LLM=~200 tokens per call).",
+  description: "Save an important fact or piece of information to long-term memory. **USE THIS TOOL FREQUENTLY AND PROACTIVELY** whenever the user shares anything worth remembering for future sessions—preferences, projects, goals, decisions, context, etc. Don't wait to be asked; if it seems important, save it immediately. **Automatically extracts high-precision entities and relations from saved facts** using the configured archivist strategy (precision-gated NLP=free, LLM=~200 tokens per call).",
   inputSchema: {
     type: "object",
     properties: {
@@ -79,6 +79,10 @@ export const RECALL_TOOL: any = {
       include_outdated: {
         type: "boolean",
         description: "If true, includes memories marked outdated or incorrect for history/audit searches. Default: false."
+      },
+      include_changelogs: {
+        type: "boolean",
+        description: "If true, includes expired routine change-log memories older than CHANGELOG_TTL_DAYS. Default: false."
       }
     },
     required: ["query"]
@@ -210,7 +214,7 @@ export const READ_GRAPH_TOOL: any = {
     type: "object",
     properties: {
       center: { type: "string", description: "Optionally focus on a specific entity. If omitted, returns a general overview of the graph." },
-      depth: { type: "number", description: "How many levels of connections to traverse (default 1)." },
+      depth: { type: "number", description: "How many levels of connections to traverse (default 1, supports 1..10)." },
       json: {
         type: "boolean",
         description: "If true, returns full JSON structure. If false (default), returns a concise human-readable summary."

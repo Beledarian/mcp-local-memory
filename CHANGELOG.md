@@ -4,20 +4,51 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.0] - 2026-12-09
 
 ### Added
 
-- Configurable embedding model: `EMBEDDING_MODEL` (any 384-dimensional
-  `transformers.js` model, e.g. `Xenova/paraphrase-multilingual-MiniLM-L12-v2`
-  for non-English memories), `EMBEDDING_DTYPE` and `EMBEDDING_CACHE_DIR`.
-  Defaults are unchanged.
-- A model with the wrong vector size fails with an explicit error.
-- New additive `embedding_metadata` table records which model produced the
-  stored vectors; the server warns at startup when `EMBEDDING_MODEL` differs.
-- `npm run reembed`: dry-run by default, `--apply` requires a new backup path;
-  recomputes all memory and entity vectors and swaps them in one transaction.
-  See [Changing the embedding model](docs/extended-guide.md#changing-the-embedding-model).
+- **Configurable Embedding Model & Re-embedding (`EMBEDDING_MODEL`, `npm run reembed`):**
+  - `EMBEDDING_MODEL` selects any 384-dimensional `transformers.js` model (e.g. `Xenova/paraphrase-multilingual-MiniLM-L12-v2` for non-English memories), plus optional `EMBEDDING_DTYPE` and `EMBEDDING_CACHE_DIR`. Defaults are unchanged.
+  - Models returning a mismatched vector dimension fail with an explicit error (`EmbeddingDimensionError`).
+  - New additive `embedding_metadata` table records which model produced stored vectors and warns at startup when `EMBEDDING_MODEL` differs.
+  - `npm run reembed` (dry-run by default; `--apply` requires a new backup path) recomputes all memory and entity vectors and swaps them atomically. See [Changing the embedding model](docs/extended-guide.md#changing-the-embedding-model).
+- **Stateless Streamable HTTP (`/mcp`) & Bearer Auth Hardening (`src/server/auth.ts`, `src/server/sse.ts`):**
+  - Switched `/mcp` to stateless JSON mode (`sessionIdGenerator: undefined`, `enableJsonResponse: true`) so clients survive container restarts and idle periods without stale-session `404` errors (`GET`/`DELETE /mcp` return `405 Allow: POST`).
+  - Added `MCP_AUTH_KEY_FILE`, `MCP_AUTH_KEY`, and `MCP_AUTH_MODE=required|optional|disabled` with SHA-256 `timingSafeEqual`, `WWW-Authenticate: Bearer`, Host-header DNS-rebinding guard (`MEMORY_MCP_ALLOWED_HOSTS` -> `421`), and bounded JSON body limits (`MCP_MAX_BODY_BYTES`, default `4 MiB` -> `413`).
+  - Added `MCP_ENABLE_LEGACY_SSE=true|false` toggle (returns `410 Gone` when retired) and accepted `MCP_TRANSPORT=http|streamable-http|sse` plus `--http` / `--streamable-http` CLI flags.
+  - Upstream defaults remain backward-compatible (`MCP_AUTH_MODE` defaults to `disabled` when no key is configured, `required` when a key is provided).
+- **Configurable Tool Surface Profiles (`src/tools/profiles.ts`):**
+  - Added `MCP_TOOL_PROFILE=full|core-with-tasks|core-minimal` (upstream default `full` for OSS compatibility; `core-minimal` exposes 13 high-signal memory + graph tools) with per-group `ENABLE_*_TOOL` overrides.
+- **30-Day Runtime Changelog TTL (`CHANGELOG_TTL_DAYS`):**
+  - Routine `change-log` memories stay searchable for 30 days by default (`CHANGELOG_TTL_DAYS=30`, `0` disables) and are automatically suppressed from default `recall` afterward without deleting data; pass `include_changelogs: true`, `include_outdated: true`, or an explicit date range to search historical changelogs.
+- **Scheduled Unused-Conversation Pruning (`CONVERSATION_TTL_DAYS`):**
+  - Automatically prunes taskless `conversations` rows older than `CONVERSATION_TTL_DAYS` (default `7`, `0` disables) on server startup and every 24 hours without affecting conversations linked to tasks.
+- **Tag Normalization, Observation Provenance & Offline Hygiene CLI (`src/lib/tag_normalizer.ts`, `src/db/schema.ts`, `scripts/retag-memories.mjs`):**
+  - Shared tag and entity sanitizer (`isCorruptEntityName`, `sanitizeExtractedEntity`) preserving valid names (`Kepler's`, `O'Reilly`, `C++`, `C#`, `.NET`, `Buffer: ...`, `Shader: ...`) while stripping NLP junk; respects caller-supplied tags (`>= 3` valid tags skip auto-tags, with `change-log` exemption).
+  - Added `entity_observations.auto_generated`, `memory_observations(memory_id, observation_id)` provenance junction table, and missing graph indexes (`idx_relations_target`, `idx_entity_observations_entity`, `idx_entities_type_importance`) with idempotent legacy JSON observation migration and `PRAGMA foreign_keys = OFF` + `PRAGMA legacy_alter_table = ON` safety around `relations` table rebuild.
+  - Offline idempotent migration CLI supporting `--dry-run`, `--checkpoint-only` (targeted LLM batching with mandatory PII/secret skip filter), `--apply`, vector backfill, and curated-entity-safe graph pruning.
+
+### Fixed
+
+- **Hardened `NlpArchivist`, `LlmArchivist`, and `WorkerArchivist` (`src/lib/archivist.ts`, `src/lib/worker.ts`):**
+  - Preserved `ARCHIVIST_STRATEGY='nlp'` default while pre-stripping code blocks/URLs/paths, fixing hyphenated/uppercase project extraction and sub-span shadowing, enforcing single-clause + negation gates, and suppressing `"Project is"` junk.
+  - `LlmArchivist`: added `AbortSignal.timeout`, configurable `OLLAMA_MODEL`, `memory_observations` provenance, `resolvedEntityMap` canonicalization, and pre-validation of both relation endpoints before creating stubs.
+  - `WorkerArchivist`: falls back to in-thread archivist on `:memory:` DBs, bounds worker respawns, unrefs idle workers, exposes `close()`, and serializes worker tasks.
+- **Entity resolution & graph mutation hardening (`src/lib/entity_resolution.ts`, `src/tools/graph_ops.ts`, `src/tools/core.ts`):**
+  - Prevented false heuristic merges (`Context`/`Content`, `Transaction`/`Translation`, `BufferA`/`BufferB`, `Peter`/`Peters`, `Hans`/`Hansen`, `Window`/`Windows`) while preserving possessives, German genitive/plural variants, and alias resolution.
+  - `mergeEntities` preserves `memory_observations` links during observation deduplication; `create_entity`/`update_entity` upgrade `'Unknown'` stubs, maintain `vec_entities`, and route delete/update lookups through canonical `findEntity`.
+  - `handleForget` garbage-collects unreferenced `auto_generated = 1` observations before entity GC and guards `vec_items`/`vec_entities` deletes.
+- **Graph surfaces, lifecycle & SQL bug fixes:**
+  - `src/index.ts`: Fixed `memory://todos` SQL crash (`status = 'completed'`, removed nonexistent `completed_at`) and literal `\n` escapes in `memory://tasks` and `memory://todos`.
+  - `src/tools/graph_reader.ts`: Fixed `id` vs `rowid` FTS5 join bug, escaped quotes/LIKE wildcards/Mermaid labels, and unified canonical graph reads.
+  - `src/lib/context_provider.ts`: Replaced no-op `GROUP BY ... COUNT(*) DESC` relation query with clean-entity-filtered ranking.
+  - `extensions/soul_maintenance.js`: Filtered to `lifecycle_state = 'active'` and removed destructive `0.10` baseline overwrites and double-decay against `scoring.ts`.
+  - `src/tools/task_handlers.ts`: `complete_todo` embeds completed-task memories via `handleRememberFact`.
+  - `src/tools/cli.ts`: Fixed unquoted `cli remember` splitting prose into single-word memories.
+  - `src/lib/clustering.ts`: Guarded zero-norm vectors in `cosineDistance` against `0/0 = NaN`.
+  - `src/lib/embeddings.ts`, `src/db/client.ts`, `src/index.ts`: Added single-flight `LocalEmbedder.init()` mutex, `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, wired `ENABLE_PASSIVE_DECAY` in `scoring.ts`, and added `SIGTERM`/`SIGINT` graceful shutdown with `PRAGMA wal_checkpoint(TRUNCATE)`.
+  - `src/server/sse.ts`: Removed `?token=` query-param auth and wildcard CORS; fixed `serverInstance.close()` leak on legacy SSE disconnect.
 
 ## [2.2.0] - 2026-12-02
 

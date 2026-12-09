@@ -223,6 +223,15 @@ knowledge base.
 | Optional extraction | `consolidate_context` when `ENABLE_CONSOLIDATE_TOOL=true` |
 | Resources | `memory://current-context`, `memory://turn-context`, task and todo resources |
 
+### Tool Profiles & Server Configuration (`v2.3.0+`)
+
+- **`MCP_TOOL_PROFILE`**: `full` *(default, 24 tools — preserves all tools for existing clients)*, `core-with-tasks` *(18 tools — hides legacy `todos`, `cli`, `export_memories`, `cluster_memories`)*, or `core-minimal` *(13 tools — core memory + knowledge graph only)*. Fine-tune individual groups with `ENABLE_GRAPH_WRITE_TOOLS`, `ENABLE_TASK_TOOLS`, `ENABLE_TODO_TOOLS`, `ENABLE_CLI_TOOL`, `ENABLE_EXPORT_TOOL`, `ENABLE_CLUSTER_TOOL`, and `ENABLE_CONSOLIDATE_TOOL`.
+- **Streamable HTTP & Bearer Auth**: Set `MCP_TRANSPORT=http` (or `--http`) for stateless JSON Streamable HTTP on `POST /mcp` (`GET`/`DELETE /mcp` return `405`). Configure `MCP_AUTH_KEY_FILE` (recommended) or `MCP_AUTH_KEY` (`>= 24` chars) with `MCP_AUTH_MODE=required|optional|disabled`, `MEMORY_MCP_ALLOWED_HOSTS` (DNS-rebinding guard), and `MCP_ENABLE_LEGACY_SSE=true|false` (`410 Gone` when retired).
+- **Retention & Hygiene**:
+  - `CHANGELOG_TTL_DAYS` *(default `30`, `0` disables)*: routine `change-log` memories stay searchable for 30 days and are suppressed from default `recall` afterward (pass `include_changelogs: true`, `include_outdated: true`, or an explicit date range to query older changelogs).
+  - `CONVERSATION_TTL_DAYS` *(default `7`, `0` disables)*: automatically prunes unused taskless conversations on startup and every 24h.
+  - `MEMORY_MAX_TAGS` *(default `8`)*, `MEMORY_MAX_AUTO_ENTITIES` *(default `5`)*, `EXTRACT_COMPLEX_CONCEPTS=false`, `EXTRACT_TRAIT_ADJECTIVES=false`.
+
 See the [complete tool reference](docs/extended-guide.md#tools-for-agents) for
 arguments and lifecycle behavior.
 

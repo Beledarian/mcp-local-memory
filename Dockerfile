@@ -17,14 +17,14 @@ RUN npm ci
 COPY src/ ./src/
 COPY vendor/ ./vendor/
 COPY extensions/ ./extensions/
-COPY scripts/reembed.mjs ./scripts/
+COPY scripts/ ./scripts/
 
 RUN npm run build
 
 ENV NODE_ENV=production
 ENV MEMORY_DB_PATH=/data/memory.db
 ENV EXTENSIONS_PATH=/data/extensions
-ENV MCP_TRANSPORT=sse
+ENV MCP_TRANSPORT=http
 ENV PORT=8320
 ENV HOST=0.0.0.0
 

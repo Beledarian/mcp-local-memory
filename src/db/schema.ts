@@ -310,6 +310,7 @@ export function initSchema(db: Database) {
       entity_id TEXT NOT NULL,
       content TEXT NOT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      auto_generated INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
     );
 
@@ -322,6 +323,12 @@ export function initSchema(db: Database) {
     );
   `);
 
+  const obsInfo = db.pragma('table_info(entity_observations)') as any[];
+  if (!obsInfo.some(col => col.name === 'auto_generated')) {
+      console.error("[Schema] Migrating: Adding provenance marker to entity_observations table");
+      db.exec('ALTER TABLE entity_observations ADD COLUMN auto_generated INTEGER NOT NULL DEFAULT 0');
+  }
+
   const relationsInfo = db.pragma('table_info(relations)') as any[];
   if (!relationsInfo.some(col => col.name === 'auto_generated')) {
       console.error("[Schema] Migrating: Adding provenance marker to relations table");
@@ -329,33 +336,42 @@ export function initSchema(db: Database) {
   }
 
   // Migration: Add ON UPDATE CASCADE to relations if missing
-  // We can check if we can run a dummy update or checking SQL
-  // Easier: check sql from sqlite_master
   const relationsSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='relations'").get() as any;
-      if (relationsSql && !relationsSql.sql.includes('ON UPDATE CASCADE')) {
+  if (relationsSql && !relationsSql.sql.includes('ON UPDATE CASCADE')) {
       console.error("[Schema] Migrating: Recreating relations table with ON UPDATE CASCADE");
-      db.transaction(() => {
-          db.exec("ALTER TABLE relations RENAME TO relations_old");
-          db.exec(`
-            CREATE TABLE relations (
-              source TEXT NOT NULL,
-              target TEXT NOT NULL,
-              relation TEXT NOT NULL,
-              created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-              auto_generated INTEGER NOT NULL DEFAULT 0,
-              FOREIGN KEY(source) REFERENCES entities(name) ON DELETE CASCADE ON UPDATE CASCADE,
-              FOREIGN KEY(target) REFERENCES entities(name) ON DELETE CASCADE ON UPDATE CASCADE,
-              PRIMARY KEY (source, target, relation)
-            )
-          `);
-          db.exec(`
-            INSERT INTO relations(source, target, relation, created_at, auto_generated)
-            SELECT source, target, relation, created_at,
-                   COALESCE(auto_generated, 0)
-            FROM relations_old
-          `);
-          db.exec("DROP TABLE relations_old");
-      })();
+      const prevFk = db.pragma('foreign_keys', { simple: true });
+      const prevLegacy = db.pragma('legacy_alter_table', { simple: true });
+      try {
+          // Disable FKs and enable legacy_alter_table so RENAME/DROP cannot cascade-wipe
+          // memory_relations or rewrite its FK target to "relations_old".
+          db.pragma('foreign_keys = OFF');
+          db.pragma('legacy_alter_table = ON');
+          db.transaction(() => {
+              db.exec("ALTER TABLE relations RENAME TO relations_old");
+              db.exec(`
+                CREATE TABLE relations (
+                  source TEXT NOT NULL,
+                  target TEXT NOT NULL,
+                  relation TEXT NOT NULL,
+                  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  auto_generated INTEGER NOT NULL DEFAULT 0,
+                  FOREIGN KEY(source) REFERENCES entities(name) ON DELETE CASCADE ON UPDATE CASCADE,
+                  FOREIGN KEY(target) REFERENCES entities(name) ON DELETE CASCADE ON UPDATE CASCADE,
+                  PRIMARY KEY (source, target, relation)
+                )
+              `);
+              db.exec(`
+                INSERT INTO relations(source, target, relation, created_at, auto_generated)
+                SELECT source, target, relation, created_at,
+                       COALESCE(auto_generated, 0)
+                FROM relations_old
+              `);
+              db.exec("DROP TABLE relations_old");
+          })();
+      } finally {
+          db.pragma(`legacy_alter_table = ${prevLegacy ? 'ON' : 'OFF'}`);
+          db.pragma(`foreign_keys = ${prevFk ? 'ON' : 'OFF'}`);
+      }
   }
 
   // Track which graph facts came from which source memory so forget can remove
@@ -383,6 +399,23 @@ export function initSchema(db: Database) {
     );
     CREATE INDEX IF NOT EXISTS idx_memory_relations_relation
       ON memory_relations(source, target, relation);
+
+    CREATE TABLE IF NOT EXISTS memory_observations (
+      memory_id TEXT NOT NULL,
+      observation_id INTEGER NOT NULL,
+      PRIMARY KEY(memory_id, observation_id),
+      FOREIGN KEY(memory_id) REFERENCES memories(id) ON DELETE CASCADE,
+      FOREIGN KEY(observation_id) REFERENCES entity_observations(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_observations_obs
+      ON memory_observations(observation_id);
+
+    CREATE INDEX IF NOT EXISTS idx_relations_target
+      ON relations(target);
+    CREATE INDEX IF NOT EXISTS idx_entity_observations_entity
+      ON entity_observations(entity_id);
+    CREATE INDEX IF NOT EXISTS idx_entities_type_importance
+      ON entities(type, importance);
   `);
 
   // Entity aliases + normalized-name index (additive, idempotent). See entity_resolution.ts.
@@ -397,28 +430,38 @@ export function initSchema(db: Database) {
   `);
   db.exec(NORM_INDEX_SQL);
 
-  // Migration: Move JSON observations to new table if needed
+  // Unconditional idempotent migration: move any remaining JSON observations from
+  // entities.observations into entity_observations (deduped) and clear the JSON column
+  // so legacy/LLM-written JSON arrays never resurrect as ghost observations.
   try {
-     const hasObsTable = db.prepare("SELECT count(*) as c FROM entity_observations").get() as any;
-     if (hasObsTable.c === 0) {
-         // Attempt to migrate old JSON observations
-         const entities = db.prepare("SELECT id, observations FROM entities WHERE observations IS NOT NULL AND observations != '[]'").all() as any[];
-         if (entities.length > 0) {
-             console.error("Migrating entity observations...");
-             const insert = db.prepare("INSERT INTO entity_observations (entity_id, content) VALUES (?, ?)");
-             const transaction = db.transaction((list) => {
-                 for (const ent of list) {
-                     try {
-                         const obs = JSON.parse(ent.observations);
-                         if (Array.isArray(obs)) {
-                             for (const o of obs) insert.run(ent.id, o);
+     const entitiesWithJsonObs = db.prepare(
+       "SELECT id, observations, COALESCE(auto_generated, 0) as auto_generated FROM entities WHERE observations IS NOT NULL AND trim(observations) != '' AND trim(observations) != '[]'"
+     ).all() as any[];
+     if (entitiesWithJsonObs.length > 0) {
+         const insertObs = db.prepare(`
+           INSERT INTO entity_observations (entity_id, content, auto_generated)
+           SELECT ?, ?, ?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM entity_observations WHERE entity_id = ? AND content = ?
+           )
+         `);
+         const clearJson = db.prepare("UPDATE entities SET observations = '[]' WHERE id = ?");
+         const transaction = db.transaction((list: any[]) => {
+             for (const ent of list) {
+                 try {
+                     const obs = JSON.parse(ent.observations);
+                     if (Array.isArray(obs)) {
+                         for (const o of obs) {
+                             if (typeof o === 'string' && o.trim()) {
+                                 insertObs.run(ent.id, o, ent.auto_generated, ent.id, o);
+                             }
                          }
-                     } catch (e) { /* ignore parse errors */ }
-                 }
-             });
-             transaction(entities);
-             console.error(`Migrated observations for ${entities.length} entities.`);
-         }
+                     }
+                 } catch { /* ignore invalid JSON */ }
+                 clearJson.run(ent.id);
+             }
+         });
+         transaction(entitiesWithJsonObs);
      }
   } catch (e) {
       console.warn("Migration of observations failed (non-critical):", e);

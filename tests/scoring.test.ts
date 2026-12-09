@@ -69,7 +69,7 @@ test("truth-known lexical match beats identity pollution", () => {
     [
       {
         id: "identity",
-        content: "The user's first name is Laurin.",
+        content: "The user's first name is Kepler.",
         tags: '["identity"]',
         importance: 1.53,
         access_count: 527,

@@ -6,6 +6,7 @@ export interface RecallScoringConfig {
   relevanceWeight: number;
   halfLifeWeeks: number;
   consolidationFactor: number;
+  enablePassiveDecay: boolean;
   tagMatchBoost: number;
   keywordCoverageBoost: number;
   minimumRelevance: number;
@@ -51,6 +52,7 @@ const DEFAULT_CONFIG: RecallScoringConfig = {
   relevanceWeight: 0.9,
   halfLifeWeeks: 4,
   consolidationFactor: 1,
+  enablePassiveDecay: true,
   tagMatchBoost: 0.15,
   keywordCoverageBoost: 0.15,
   minimumRelevance: 0.55,
@@ -114,6 +116,8 @@ export function getRecallScoringConfig(
       0,
       100,
     ),
+    enablePassiveDecay:
+      (env.ENABLE_PASSIVE_DECAY ?? "true").trim().toLowerCase() !== "false",
     tagMatchBoost: readBoundedNumber(
       env,
       "TAG_MATCH_BOOST",
@@ -189,6 +193,9 @@ export function decayedImportance(
   now = new Date(),
 ): number {
   const boundedImportance = clampImportance(importance);
+  if (config.enablePassiveDecay === false) {
+    return boundedImportance;
+  }
   const anchor = reinforcedAt ? new Date(reinforcedAt) : now;
   const anchorTime = anchor.getTime();
   const elapsedMs = Number.isFinite(anchorTime)

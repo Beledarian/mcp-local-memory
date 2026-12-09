@@ -5,7 +5,7 @@ import test from "node:test";
 
 test("package allowlist excludes arbitrary local extensions", () => {
   const packageJson = JSON.parse(readFileSync("package.json", "utf8"));
-  assert.equal(packageJson.version, "2.2.0");
+  assert.equal(packageJson.version, "2.3.0");
   assert.equal(packageJson.engines.node, ">=22.0.0");
   assert.equal(packageJson.license, "MIT");
   assert.equal(
@@ -20,6 +20,7 @@ test("package allowlist excludes arbitrary local extensions", () => {
   assert.ok(packageJson.files.includes("docs/example_prompt.md"));
   assert.ok(packageJson.files.includes("scripts/normalize-importance.mjs"));
   assert.ok(packageJson.files.includes("scripts/reembed.mjs"));
+  assert.ok(packageJson.files.includes("scripts/retag-memories.mjs"));
   assert.ok(packageJson.files.includes("scripts/smoke-live-mcp.mjs"));
   assert.ok(
     packageJson.files.includes(

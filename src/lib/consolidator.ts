@@ -9,6 +9,26 @@ export interface ExtractedFact {
     tags: string[];
 }
 
+const toFloat32View = (raw: unknown): Float32Array | null => {
+    if (!raw) return null;
+    if (raw instanceof Float32Array) {
+        return raw.length > 0 ? raw : null;
+    }
+    if (ArrayBuffer.isView(raw)) {
+        if (raw.byteLength === 0 || raw.byteLength % 4 !== 0) return null;
+        if (raw.byteOffset % 4 === 0) {
+            return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+        }
+        const copy = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+        return new Float32Array(copy);
+    }
+    if (raw instanceof ArrayBuffer) {
+        if (raw.byteLength === 0 || raw.byteLength % 4 !== 0) return null;
+        return new Float32Array(raw);
+    }
+    return null;
+};
+
 export class Consolidator {
     private db: Database;
     private embedder?: EmbedderFn;
@@ -28,7 +48,7 @@ export class Consolidator {
 
     private async extractWithNLP(text: string, limit: number): Promise<ExtractedFact[]> {
         console.error(`[Consolidator:NLP] Analyzing text (${text.length} chars)...`);
-        
+
         const doc = nlp(text);
         const facts: ExtractedFact[] = [];
 
@@ -67,7 +87,7 @@ export class Consolidator {
 
         // Deduplicate
         const deduplicated = await this.deduplicate(facts);
-        
+
         console.error(`[Consolidator:NLP] Extracted ${deduplicated.length} facts`);
         return deduplicated.slice(0, limit);
     }
@@ -79,11 +99,14 @@ export class Consolidator {
         const recentMemories = this.db.prepare(`
             SELECT content FROM memories
             WHERE lifecycle_state = 'active'
-            ORDER BY created_at DESC 
+            ORDER BY created_at DESC
             LIMIT 10
         `).all() as any[];
 
         const ollamaUrl = process.env.OLLAMA_URL || 'http://localhost:11434/api/generate';
+        const ollamaModel = process.env.OLLAMA_MODEL || 'llama3';
+        const parsedTimeout = Number(process.env.OLLAMA_TIMEOUT_MS);
+        const ollamaTimeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 15_000;
 
         const prompt = `Extract 3-5 specific, memorable facts from this conversation summary.
 
@@ -93,7 +116,7 @@ RULES:
 - Focus on: preferences, goals, projects, decisions, key learnings
 
 Existing memories (do not duplicate):
-${recentMemories.map(m => `- ${m.content}`).join('\n')}
+${recentMemories.map((m) => `- ${m.content}`).join('\n')}
 
 Conversation summary:
 ${text}
@@ -109,9 +132,10 @@ Return JSON:
             const response = await fetch(ollamaUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                signal: AbortSignal.timeout(ollamaTimeoutMs),
                 body: JSON.stringify({
-                    model: 'llama3',
-                    prompt: prompt,
+                    model: ollamaModel,
+                    prompt,
                     stream: false,
                     format: 'json'
                 })
@@ -158,10 +182,12 @@ Return JSON:
                 LIMIT 20
             `).all() as any[];
 
-            const existingEmbeddings = existingRows.map(r => ({
-                content: r.content,
-                vector: new Float32Array(r.embedding.buffer)
-            }));
+            const existingEmbeddings = existingRows
+                .map((r) => {
+                    const vector = toFloat32View(r.embedding);
+                    return vector ? { content: r.content, vector } : null;
+                })
+                .filter((item): item is { content: string; vector: Float32Array } => item !== null);
 
             // Filter out duplicates
             const novel: ExtractedFact[] = [];
@@ -195,13 +221,15 @@ Return JSON:
         let dotProduct = 0;
         let normA = 0;
         let normB = 0;
+        const len = Math.min(a.length, b.length);
 
-        for (let i = 0; i < a.length; i++) {
+        for (let i = 0; i < len; i++) {
             dotProduct += a[i] * b[i];
             normA += a[i] * a[i];
             normB += b[i] * b[i];
         }
 
+        if (normA === 0 || normB === 0) return 0;
         return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
     }
 }

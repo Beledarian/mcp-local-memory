@@ -36,6 +36,30 @@ test("MCP CLI task mutations return valid protocol results exactly once", async 
       listed.tools.some((tool) => tool.name === "reinforce_memory"),
       "reinforce_memory must be exposed through MCP",
     );
+
+    const listedResources = await client.listResources();
+    const resourceUris = listedResources.resources.map((r) => r.uri);
+    assert.ok(
+      resourceUris.includes("memory://current-context"),
+      "ListResources must include memory://current-context",
+    );
+    assert.ok(
+      resourceUris.includes("memory://turn-context"),
+      "ListResources must include memory://turn-context",
+    );
+    assert.ok(
+      resourceUris.includes("memory://tasks"),
+      "ListResources must include memory://tasks",
+    );
+    assert.ok(
+      resourceUris.includes("memory://todos"),
+      "ListResources must include memory://todos",
+    );
+
+    const todosResource = await client.readResource({ uri: "memory://todos" });
+    assert.equal(todosResource.contents.length, 1);
+    assert.equal(todosResource.contents[0].uri, "memory://todos");
+    assert.match((todosResource.contents[0] as any).text, /=== TODOS ===/);
     const addResult = await client.callTool({
       name: "cli",
       arguments: { command: 'task add "Audit task" --section testing' },
