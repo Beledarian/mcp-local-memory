@@ -34,8 +34,8 @@ services:
       - USE_WORKER=false
       # Optional hardened auth & host allowlist:
       # - MCP_AUTH_MODE=required
-      # - MCP_AUTH_KEY_FILE=/run/secrets/kli-mcp/auth-key
+      # - MCP_AUTH_KEY_FILE=/run/secrets/mcp-memory/auth-key
       # - MEMORY_MCP_ALLOWED_HOSTS=localhost:8320,127.0.0.1:8320
     volumes:
-      - /home/beledarian/.memory:/data
-      # - /home/beledarian/.config/kli-mcp:/run/secrets/kli-mcp:ro
+      - ~/.memory:/data
+      # - ./secrets:/run/secrets/mcp-memory:ro

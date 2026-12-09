@@ -90,8 +90,6 @@ const DOMAIN_KEYWORDS: Array<{ pattern: RegExp; tag: string }> = [
   { pattern: /\b(?:ceosim|ceo_game|invisiblehand)\b/i, tag: 'ceosim' },
   { pattern: /\bhand[-_\s]?lang\b|\bhandc\b/i, tag: 'hand-lang' },
   { pattern: /\bhand[-_\s]?studio\b/i, tag: 'hand-studio' },
-  { pattern: /\bmaindor\b/i, tag: 'maindor' },
-  { pattern: /\bbeledor\b/i, tag: 'beledor' },
   { pattern: /\bwgsl\b/i, tag: 'wgsl' },
   { pattern: /\bwgpu\b/i, tag: 'wgpu' },
   { pattern: /\bvulkan\b/i, tag: 'vulkan' },
@@ -182,7 +180,7 @@ export function sanitizeTag(raw: string): string | null {
   if (!t || t.endsWith('-') || t.startsWith('-')) return null;
   if (t.includes('://') || t.includes('/')) return null;
 
-  // Reject multi-word whitespace phrases starting with stopwords/lead-blocklist (e.g. "is Laurin", "key Rust")
+  // Reject multi-word whitespace phrases starting with stopwords/lead-blocklist (e.g. "is Kepler", "key Rust")
   if (/\s/.test(t)) {
     const words = t.toLowerCase().split(/\s+/).filter(Boolean);
     if (words.length > 2) return null;
