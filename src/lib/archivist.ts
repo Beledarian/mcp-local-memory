@@ -819,31 +819,49 @@ export class LlmArchivist implements Archivist {
                     !r.relation.trim()
                 ) continue;
                 const relationLabel = r.relation.trim();
+                const endpointSpecs = [r.source, r.target].map((rawName) => ({
+                    rawName,
+                    name: normalizeEntityName(rawName),
+                }));
+                if (endpointSpecs.some((ep) => ep.name.length < 2)) continue;
                 try {
                     const attachRelation = this.db.transaction(() => {
                         if (!sourceMemoryExists()) return false;
 
-                        const endpoints: string[] = [];
-                        for (const rawName of [r.source, r.target]) {
-                            const name = normalizeEntityName(rawName);
-                            if (name.length < 2) return true;
+                        const resolvedEndpoints = endpointSpecs.map(({ rawName, name }) => {
                             const mapped =
                                 resolvedEntityMap.get(rawName.trim().toLowerCase()) ??
                                 resolvedEntityMap.get(name.toLowerCase());
                             const resolved = mapped ?? resolveEntity(this.db, name, { heuristics: true });
-                            let entityId = resolved?.id;
-                            let entityName = resolved?.name ?? name;
-                            if (!resolved) {
+                            return {
+                                name,
+                                resolved,
+                                canonicalName: resolved?.name ?? name,
+                            };
+                        });
+
+                        if (
+                            resolvedEndpoints[0].canonicalName.toLowerCase() ===
+                            resolvedEndpoints[1].canonicalName.toLowerCase()
+                        ) {
+                            return true;
+                        }
+
+                        const endpoints: string[] = [];
+                        for (const ep of resolvedEndpoints) {
+                            let entityId = ep.resolved?.id;
+                            let entityName = ep.canonicalName;
+                            if (!ep.resolved) {
                                 this.db.prepare(`
                                     INSERT OR IGNORE INTO entities(
                                         id, name, type, observations, auto_generated
                                     ) VALUES (?, ?, 'Unknown', '[]', 1)
-                                `).run(uuidv4(), name);
+                                `).run(uuidv4(), ep.name);
                                 const fetched = this.db.prepare(
                                     'SELECT id, name FROM entities WHERE name = ?',
-                                ).get(name) as { id: string; name: string } | undefined;
+                                ).get(ep.name) as { id: string; name: string } | undefined;
                                 entityId = fetched?.id;
-                                entityName = fetched?.name ?? name;
+                                entityName = fetched?.name ?? ep.name;
                             }
                             endpoints.push(entityName);
                             if (memoryId && entityId) {

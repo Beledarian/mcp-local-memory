@@ -495,3 +495,38 @@ test('sanitizeExtractedEntity and NlpArchivist preserve possessives (Kepler\'s, 
     db.close();
   }
 });
+
+test('LlmArchivist Step 4 pre-validates both relation endpoints before creating stub entities', async () => {
+  const db = createTestDb();
+  const fetchMock = mock.method(globalThis, 'fetch', async () => {
+    return new Response(
+      JSON.stringify({
+        response: JSON.stringify({
+          importance: 0.6,
+          entities: [],
+          relations: [
+            { source: 'OrphanSource', target: 'X', relation: 'uses' },
+            { source: 'SelfStub', target: 'selfstub', relation: 'uses' },
+          ],
+        }),
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  });
+
+  try {
+    db.prepare(`INSERT INTO memories(id, content, tags) VALUES ('m-p3', 'OrphanSource uses X.', '[]')`).run();
+    const archivist = new LlmArchivist(db);
+    await archivist.process('OrphanSource uses X.', 'm-p3');
+
+    const entities = db.prepare('SELECT name FROM entities').all();
+    const relations = db.prepare('SELECT * FROM relations').all();
+    const memEntities = db.prepare('SELECT * FROM memory_entities WHERE memory_id = ?').all('m-p3');
+    assert.deepEqual(entities, []);
+    assert.deepEqual(relations, []);
+    assert.deepEqual(memEntities, []);
+  } finally {
+    fetchMock.mock.restore();
+    db.close();
+  }
+});
