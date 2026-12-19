@@ -1,5 +1,6 @@
 import { Database } from 'better-sqlite3';
 import { isCorruptEntityName } from './tag_normalizer.js';
+import { generateJson } from './llm.js';
 
 interface ClusterPoint {
     id: string;
@@ -212,10 +213,6 @@ export class MemoryClusterer {
 
         // 4. Generate Results
         const results: ClusterResult[] = [];
-        const ollamaUrl = process.env.OLLAMA_URL || 'http://localhost:11434/api/generate';
-        const ollamaModel = process.env.OLLAMA_MODEL || 'llama3';
-        const parsedTimeout = Number(process.env.OLLAMA_TIMEOUT_MS);
-        const ollamaTimeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 15_000;
 
         for (let c = 0; c < effectiveK; c++) {
             const clusterPoints = points.filter((_, i) => assignments[i] === c);
@@ -244,22 +241,8 @@ export class MemoryClusterer {
                         
                         Return JSON: { "title": "My Title" }
                     `;
-                    const res = await fetch(ollamaUrl, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        signal: AbortSignal.timeout(ollamaTimeoutMs),
-                        body: JSON.stringify({
-                            model: ollamaModel,
-                            prompt,
-                            stream: false,
-                            format: 'json'
-                        })
-                    });
-                    if (res.ok) {
-                        const data = await res.json();
-                        const json = JSON.parse(data.response);
-                        if (json.title) label = json.title;
-                    }
+                    const json = await generateJson(prompt);
+                    if (json?.title) label = json.title;
                 } catch (e) {
                     console.error("LLM Labeling failed", e);
                 }

@@ -6,6 +6,7 @@ import { Worker } from 'worker_threads';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { normalizeEntityName, resolveEntity } from './entity_resolution.js';
+import { describeEndpoint, generateJson, normalizeOpenAiUrl, resolveLlmConfig, type LlmConfig } from './llm.js';
 import {
   CANONICAL_RELATIONS,
   extractFallbackTags,
@@ -610,24 +611,33 @@ export class NlpArchivist implements Archivist {
 
 export class LlmArchivist implements Archivist {
   private db: Database;
-  private endpoint: string;
+  private endpoint?: string;
   private embedder?: EmbedderFn;
 
-  constructor(db: Database, endpoint: string = 'http://localhost:11434/api/generate', embedder?: EmbedderFn) {
+  /**
+   * @param endpoint Optional URL override. When omitted, the URL comes from
+   *   `LLM_URL` / `OLLAMA_URL` / the provider default (see `resolveLlmConfig`).
+   */
+  constructor(db: Database, endpoint?: string, embedder?: EmbedderFn) {
     this.db = db;
     this.endpoint = endpoint;
     this.embedder = embedder;
   }
 
+  private config(): LlmConfig {
+    const config = resolveLlmConfig();
+    if (!this.endpoint) return config;
+    return {
+      ...config,
+      url: config.provider === 'openai' ? normalizeOpenAiUrl(this.endpoint) : this.endpoint,
+    };
+  }
+
   async process(text: string, memoryId?: string): Promise<void> {
     console.error(`[LlmArchivist] Sending to LLM: "${text.substring(0, 50)}..."`);
-    // ... (Keep existing prompt logic, just update Entity Insertion part)
-    // Actually simpler to just define prompt again to avoid complex partial replace blocks
-    
-    // For brevity in this diff, I will rely on the fact that I am replacing the class. 
-    // I need to copy the prompt logic.
     const prompt = `
       Extract entities and relations from the text.
+      Keep entity names and observations in the original language of the text; do not translate them.
       Also rate the IMPORTANCE of this memory from 0.0 (trivial) to 1.0 (vital).
       Return JSON only:
       {
@@ -639,24 +649,7 @@ export class LlmArchivist implements Archivist {
     `;
 
     try {
-        const parsedTimeout = Number(process.env.OLLAMA_TIMEOUT_MS);
-        const timeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 15_000;
-        const model = process.env.OLLAMA_MODEL || 'llama3';
-        const response = await fetch(this.endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: AbortSignal.timeout(timeoutMs),
-            body: JSON.stringify({
-                model,
-                prompt: prompt,
-                stream: false,
-                format: 'json'
-            })
-        });
-
-        if (!response.ok) { console.error(`[LlmArchivist] LLM failed: ${response.statusText}`); return; }
-        const data = await response.json();
-        const json = JSON.parse(data.response); 
+        const json = await generateJson(prompt, this.config());
         const sourceMemoryExists = () =>
             !memoryId ||
             Boolean(
@@ -929,7 +922,15 @@ export const getArchivist = (db: Database, embedder?: EmbedderFn): Archivist => 
             ),
         );
     }
-    if (strategies.includes('llm')) archivists.push(new LlmArchivist(db, process.env.OLLAMA_URL, embedder));
+    if (strategies.includes('llm')) {
+        try {
+            const llm = resolveLlmConfig();
+            console.error(`[LlmArchivist] Provider ${llm.provider}, model ${llm.model}, endpoint ${describeEndpoint(llm.url)}`);
+            archivists.push(new LlmArchivist(db, undefined, embedder));
+        } catch (err) {
+            console.error(`[LlmArchivist] Disabled: ${(err as Error).message}`);
+        }
+    }
     
     if (archivists.length === 0) {
         return new PassiveArchivist();

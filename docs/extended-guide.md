@@ -30,7 +30,8 @@ A lightweight, privacy-first, "Zero-Docker" memory server for AI agents. This se
 -   **The Archivist**: Configurable "Auto-Ingestion" strategies for automatic graph building.
 -   **Privacy-First**: Memory data is stored in your local SQLite database. No
     cloud API is required; optional LLM-backed features send their input only
-    to the `OLLAMA_URL` endpoint you configure.
+    to the LLM endpoint you configure (`LLM_URL` or `OLLAMA_URL`, local by
+    default). A cloud endpoint sends memory text off your machine.
 -   **Resource Efficient**: ~50MB - 200MB RAM usage. Optimized with `Float32Array` buffers.
 -   **Enhanced NLP Extraction**: Extracts complex concepts ("optimized WGSL"), adjectives ("pragmatic"), entities, and relations with robust pattern matching.
 -   **Time Tunnel**: Natural language date querying (e.g., "last week", "in 2025") for temporal recall.
@@ -143,7 +144,14 @@ Control the server behavior via environment variables:
 | `CONTEXT_WINDOW_LIMIT` | Integer | `2500` | Approximate token budget for `memory://current-context` (implemented as 4 characters per token). |
 | `CONTEXT_MAX_ENTITIES` | Integer | `10` | Max high-importance entities in context. |
 | `CONTEXT_MAX_MEMORIES` | Integer | `10` | Max recent memories in context. |
-| `OLLAMA_URL` | URL string | `http://localhost:11434/api/generate` | Full generation endpoint used by the optional LLM archivist, consolidation, and cluster labeling paths. |
+| `LLM_PROVIDER` | `ollama`, `openai` | `ollama` | API used by the optional LLM archivist, consolidation, and cluster labeling paths. `ollama` posts to Ollama `/api/generate` with `format: "json"`; `openai` posts to any OpenAI-compatible `/v1/chat/completions` server (LM Studio, llama.cpp server, vLLM, OpenRouter, OpenAI) with `response_format: {"type": "json_object"}`, retrying once without it if the server rejects it, and takes the first JSON object from the reply. An unknown value disables the `llm` archivist with an error log. |
+| `LLM_URL` | URL string | `ollama`: `OLLAMA_URL`, else `http://localhost:11434/api/generate`; `openai`: `http://localhost:1234/v1/chat/completions` | Full LLM endpoint. For `openai`, a base URL such as `http://host:1234/v1` is completed to `/v1/chat/completions`. There is no cloud default. |
+| `LLM_MODEL` | Model name | `ollama`: `OLLAMA_MODEL`, else `llama3`; `openai`: `llama3` | Model requested from the endpoint. For non-English memories choose a multilingual model; the archivist prompt asks the model to keep entity names and observations in the text's original language. |
+| `LLM_API_KEY` | String | unset | Sent as `Authorization: Bearer <key>` only when set (both providers). Never logged. |
+| `LLM_TIMEOUT_MS` | Integer (ms) | `OLLAMA_TIMEOUT_MS`, else `15000` | Request timeout. A hung LLM is aborted and the memory is saved without LLM extraction. |
+| `OLLAMA_URL` | URL string | `http://localhost:11434/api/generate` | Older name for `LLM_URL`. Honoured only with `LLM_PROVIDER=ollama`. |
+| `OLLAMA_MODEL` | Model name | `llama3` | Older name for `LLM_MODEL`. Honoured only with `LLM_PROVIDER=ollama`. |
+| `OLLAMA_TIMEOUT_MS` | Integer (ms) | `15000` | Older name for `LLM_TIMEOUT_MS`. |
 | `ARCHIVIST_LANGUAGE` | Language code | `en` | Language hint for the offline NLP archivist. Non-English modes are accepted but have reduced extraction accuracy. |
 | `USE_WORKER` | `true`, `false` | `false` | Run Archivist in a worker thread. Tool completion still waits for the worker acknowledgement so writes are durable. |
 | `ENABLE_CONSOLIDATE_TOOL` | `true`, `false` | `false` | Enable the `consolidate_context` tool for retrospective memory extraction. |
@@ -189,19 +197,23 @@ supported setup when you prefer Linux tooling or already keep the database in
 WSL.
 
 To enable AI-powered entity extraction, importance scoring, and auto-labeling,
-run [Ollama](https://ollama.com/) locally.
+run [Ollama](https://ollama.com/) locally, or point `LLM_PROVIDER=openai` and
+`LLM_URL` at any OpenAI-compatible server (for example LM Studio).
 
 The first semantic-search use may download the local
 embedding model (`all-MiniLM-L6-v2` unless `EMBEDDING_MODEL` is set) if it is not already cached. Memory text and embeddings
-remain in the configured SQLite database. If `OLLAMA_URL` points at a remote
-host, `llm` strategy input is sent to that host.
+remain in the configured SQLite database. If `LLM_URL` (or `OLLAMA_URL`)
+points at a remote host or a cloud service such as OpenAI or OpenRouter, the
+text of every memory processed by the `llm` strategy, consolidation, or cluster
+labeling is sent to that host and leaves your machine. `LLM_API_KEY` is sent
+with each request when set.
 
 ### Archivist Strategies (`ARCHIVIST_STRATEGY`)
 You can combine multiple strategies by separating them with a comma (e.g. `nlp,llm`).
 
 -   **`passive`**: Manual only. The server waits for the Agent to call tools.
 -   **`nlp`**: **(Open Source / Offline)** Uses the `compromise` library to extract entities locally. Very fast, but less comprehensive.
--   **`llm`**: **(Ollama / Artificial Intelligence)** Sends text to a local LLM (e.g., Llama 3) for deep understanding, relation extraction, and importance scoring. Requires running Ollama.
+-   **`llm`**: **(LLM)** Sends text to the configured LLM (`LLM_PROVIDER`, `LLM_URL`, `LLM_MODEL`; Ollama with Llama 3 by default, or any OpenAI-compatible server) for deep understanding, relation extraction, and importance scoring. Entity names stay in the text's language, which makes it the better choice for non-English memories.
 
 ---
 
@@ -443,7 +455,7 @@ archivist:
 
 - `passive` leaves entity and relation creation to the agent;
 - `nlp` performs local extraction;
-- `llm` asks the configured `OLLAMA_URL` to extract structured knowledge.
+- `llm` asks the configured LLM endpoint (`LLM_URL`, or `OLLAMA_URL`) to extract structured knowledge.
 
 Automatically derived memory-to-entity and memory-to-relation links are stored
 with the originating memory. This lets cleanup preserve graph records that are
