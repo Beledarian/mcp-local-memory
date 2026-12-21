@@ -159,7 +159,7 @@ export function stripMarkdownAndPaths(text: string): string {
 
 export function sanitizeTag(raw: string): string | null {
   if (typeof raw !== 'string') return null;
-  let t = raw.trim();
+  let t = raw.trim().normalize('NFC');
   if (!t) return null;
 
   // Reject broken hyphen fragments BEFORE stripping (e.g. "higher-", "CMA-", "build-")
@@ -187,14 +187,20 @@ export function sanitizeTag(raw: string): string | null {
     if (TAG_STOPWORDS.has(words[0]) || ENTITY_LEAD_BLOCKLIST.has(words[0])) return null;
   }
 
-  // Preserve explicit caller namespace (e.g. source:antigravity) if clean
-  let normalized = t.toLowerCase();
+  // Preserve explicit caller namespace (e.g. source:antigravity, topic:münchen) if clean.
+  // Re-normalize NFC after lowercasing; combining marks without NFC precomposition
+  // (e.g., Turkish dotted İ -> i\u0307 or Indic \p{Mn}/\p{Mc}) stay excluded to block Zalgo spam.
+  let normalized = t.toLowerCase().normalize('NFC');
   if (normalized.includes(':')) {
     const parts = normalized.split(':');
     if (parts.length !== 2) return null;
-    const ns = parts[0].replace(/[^a-z0-9_-]/g, '').replace(/_+/g, '-').replace(/^-+|-+$/g, '');
-    const val = parts[1].replace(/\s+/g, '-').replace(/[^a-z0-9._-]/g, '').replace(/_+/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '');
-    if (ns.length < 2 || val.length < 2 || ns.length + val.length + 1 > 32) return null;
+    const ns = parts[0].replace(/[^\p{L}0-9_-]/gu, '').replace(/_+/g, '-').replace(/^-+|-+$/g, '');
+    const val = parts[1].replace(/\s+/g, '-').replace(/[^\p{L}0-9._-]/gu, '').replace(/_+/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '');
+    if (
+      ns.length < 2 || val.length < 2 || ns.length + val.length + 1 > 32 ||
+      !/^[\p{L}0-9](?:[\p{L}0-9-]*[\p{L}0-9])?$/u.test(ns) ||
+      !/^[\p{L}0-9](?:[\p{L}0-9._-]*[\p{L}0-9])?$/u.test(val)
+    ) return null;
     return `${ns}:${val}`;
   }
 
@@ -210,7 +216,7 @@ export function sanitizeTag(raw: string): string | null {
 
   // Length & strict slug charset check
   if (normalized.length < 2 || normalized.length > 32) return null;
-  if (!/^[a-z0-9][a-z0-9._-]{0,30}[a-z0-9]$/.test(normalized)) return null;
+  if (!/^[\p{L}0-9][\p{L}0-9._-]{0,30}[\p{L}0-9]$/u.test(normalized)) return null;
 
   // Reject pure numbers, versions (e.g. 2.2.0, 2026), or hex hashes
   if (/^\d+(?:\.\d+)*$/.test(normalized)) return null;
@@ -274,10 +280,11 @@ export function extractFallbackTags(
     if (pattern.test(text)) add(tag);
   }
 
+  const cleanedText = stripMarkdownAndPaths(text).normalize('NFC');
+
   // 2. Clean acronyms from stripped text (up to MIN_AUTO_TAGS)
   if (result.length < MIN_AUTO_TAGS) {
-    const cleanedText = stripMarkdownAndPaths(text);
-    const acronymMatches = cleanedText.matchAll(/\b([A-Z][A-Z0-9]{1,7})\b/g);
+    const acronymMatches = cleanedText.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{Lu}0-9]{1,7})(?![\p{L}\p{N}_])/gu);
     for (const m of acronymMatches) {
       if (result.length >= MIN_AUTO_TAGS) break;
       const clean = sanitizeTag(m[1]);
@@ -287,8 +294,9 @@ export function extractFallbackTags(
 
   // 3. Clean TitleCase proper nouns/compounds from stripped text (up to MIN_AUTO_TAGS)
   if (result.length < MIN_AUTO_TAGS) {
-    const cleanedText = stripMarkdownAndPaths(text);
-    const nounMatches = cleanedText.matchAll(/\b([A-Z][a-zA-Z0-9]{2,24}(?:-[A-Za-z0-9]{2,15})?)\b/g);
+    const nounMatches = cleanedText.matchAll(
+      /(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}0-9]{2,24}(?:-[\p{L}0-9]{2,15})?)(?![\p{L}\p{N}_])/gu,
+    );
     for (const m of nounMatches) {
       if (result.length >= MIN_AUTO_TAGS) break;
       const clean = sanitizeTag(m[1]);
@@ -301,16 +309,16 @@ export function extractFallbackTags(
 
 export function isCleanEntityName(rawName: string): boolean {
   if (typeof rawName !== 'string') return false;
-  const name = rawName.trim();
+  const name = rawName.trim().normalize('NFC');
   if (name.length < 2 || name.length > 40) return false;
 
   // Allow C++ / C# explicitly while rejecting unbalanced/code/markdown/punctuation fragments.
-  // Internal apostrophes (e.g. "Kepler's", "Kepler’s", "O'Reilly") are allowed when followed by a letter;
+  // Internal apostrophes (e.g. "Kepler's", "Kepler’s", "O'Reilly", "L’Équipe") are allowed when followed by a letter;
   // leading/trailing quotes are rejected.
-  if (name.startsWith("'") || name.endsWith("'") || name.startsWith('’') || name.endsWith('’')) return false;
-  if (/['’](?![A-Za-z])/.test(name)) return false;
-  if (/[()\[\]{}<>`"\\;,!?&|=$@%^*~/:]/.test(name)) return false;
-  if (!/^[A-Za-z](?:[A-Za-z0-9 ._'\u2019-]{0,37}[A-Za-z0-9]|[+#]{1,2})$/.test(name)) return false;
+  if (/^['‘’‚]|['‘’‚]$/.test(name)) return false;
+  if (/['’](?!\p{L})/u.test(name)) return false;
+  if (/[()\[\]{}<>`"„“”\\;,!?&|=$@%^*~/:]/.test(name)) return false;
+  if (!/^\p{L}(?:[\p{L}0-9 ._'\u2019-]{0,38}[\p{L}0-9]|[+#]{1,2})$/u.test(name)) return false;
 
   // Reject pure numbers or versions
   if (/^\d+(?:\.\d+)*$/.test(name)) return false;
@@ -334,14 +342,14 @@ export function isCleanEntityName(rawName: string): boolean {
  */
 export function isCorruptEntityName(rawName: string): boolean {
   if (typeof rawName !== 'string') return true;
-  const name = rawName.trim();
+  const name = rawName.trim().normalize('NFC');
   if (name.length < 2 || name.length > 80) return true;
 
-  // Double quotes or backticks anywhere (e.g. `"Running ANOVA`, `ANOVA"`, `` `jules- ``)
-  if (/["`]/.test(name)) return true;
+  // Double quotes (straight or typographic) or backticks anywhere (e.g. `"Running ANOVA`, `„München`, `` `jules- ``)
+  if (/["`„“”]/.test(name)) return true;
 
-  // Leading or trailing single quote (e.g. `'Jules - The Omniscient`, `'Deterministic`, `'numpy'`)
-  if (name.startsWith("'") || name.endsWith("'")) return true;
+  // Leading or trailing straight/curly single quote (preserving internal apostrophes like `Kepler's`, `L’Équipe`)
+  if (/^['‘’‚]|['‘’‚]$/.test(name)) return true;
 
   // Leading hyphen or slash fragments (e.g. `- Multiple Choice`, `/api/health/live`)
   if (name.startsWith('-') || name.startsWith('/')) return true;
@@ -383,7 +391,7 @@ export function isCorruptEntityName(rawName: string): boolean {
  */
 export function sanitizeExtractedEntity(rawName: string): string | null {
   if (typeof rawName !== 'string') return null;
-  let cleaned = rawName.trim();
+  let cleaned = rawName.trim().normalize('NFC');
   if (!cleaned) return null;
 
   // Strip balanced outer quotes/parens/brackets/markdown emphasis
@@ -391,6 +399,11 @@ export function sanitizeExtractedEntity(rawName: string): string | null {
     if (
       (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
       (cleaned.startsWith("'") && cleaned.endsWith("'")) ||
+      (cleaned.startsWith('„') && cleaned.endsWith('“')) ||
+      (cleaned.startsWith('“') && cleaned.endsWith('”')) ||
+      (cleaned.startsWith('‘') && cleaned.endsWith('’')) ||
+      (cleaned.startsWith('‚') && cleaned.endsWith('‘')) ||
+      (cleaned.startsWith('«') && cleaned.endsWith('»')) ||
       (cleaned.startsWith('(') && cleaned.endsWith(')')) ||
       (cleaned.startsWith('[') && cleaned.endsWith(']')) ||
       (cleaned.startsWith('`') && cleaned.endsWith('`'))
@@ -401,8 +414,8 @@ export function sanitizeExtractedEntity(rawName: string): string | null {
 
   // Strip leading quote/bracket/bullet noise and trailing punctuation (preserving C++ / C#)
   cleaned = cleaned
-    .replace(/^[`"'*_([{]+/, '')
-    .replace(/[-:;.,!?`"'*_)\]}]+$/, '')
+    .replace(/^[`"'„“”‘’‚«»*_([{]+/, '')
+    .replace(/[-:;.,!?`"'„“”‘’‚«»*_)\]}]+$/, '')
     .replace(/\s+/g, ' ')
     .trim();
 

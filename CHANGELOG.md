@@ -17,6 +17,11 @@ All notable changes to this project are documented here. The format is based on
 - The LLM prompts for the archivist, consolidation, and cluster labeling ask the
   model to keep entity names, observations, extracted facts, tags, and cluster
   titles in the text's original language instead of translating them.
+- Opt-in `MEMORY_LANGUAGE` (default `en`, BCP-47 primary subtag) enabling
+  trimmed German recall stopwords (unioned with English, preserving negations
+  and ALL-CAPS ASCII acronyms), non-date stopword-only query fallback, and
+  allowlisted Chrono Time Tunnel locale parsing with mid-word, bare-meridiem,
+  and short-weekday false-positive guards plus day-boundary normalization.
 
 ### Changed
 
@@ -27,6 +32,25 @@ All notable changes to this project are documented here. The format is based on
 - An unknown `LLM_PROVIDER` disables the `llm` archivist and skips LLM cluster
   labeling with a single error log instead of guessing an endpoint or failing
   per cluster.
+- Aligned `sqlite-vec` to `^0.1.9` across all 5 upstream npm platforms (removing
+  the obsolete root `sqlite-vec-linux-arm64` alpha override) to match the
+  bundled Windows ARM64 `vec0.dll`.
+- Baked `EMBEDDING_CACHE_DIR=/data/models` into `Dockerfile` and
+  `docker-compose.yml` (with commented multilingual and LLM provider templates),
+  and refreshed `README.md`, `docs/extended-guide.md`, and `tests/README.md`.
+
+### Fixed
+
+- `LocalEmbedder.init()` now sets `@huggingface/transformers` `env.cacheDir`
+  alongside `options.cache_dir` so `EMBEDDING_CACHE_DIR` caches `config.json`
+  and `tokenizer_config.json` in addition to ONNX weights.
+- Unicode NFC normalization and `\p{L}` / `\p{Lu}` word boundaries across
+  `src/lib/tag_normalizer.ts`, `NlpArchivist`, `src/lib/context_provider.ts`,
+  and `scripts/retag-memories.mjs`, plus typographic quote rejection in
+  `isCorruptEntityName` and German article exclusion in `NlpArchivist`.
+- Removed unused `chrono-node` import in `src/index.ts` and replaced hardcoded
+  version strings in `tests/transport-dual.test.ts` with a dynamic
+  `package.json` read.
 
 ## [2.3.0] - 2026-12-09
 

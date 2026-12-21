@@ -26,15 +26,15 @@ A lightweight, privacy-first, "Zero-Docker" memory server for AI agents. This se
 -   **Local Embeddings**: Uses `transformers.js` (ONNX) to run `all-MiniLM-L6-v2` locally on your CPU, or any 384-dimensional model set with `EMBEDDING_MODEL` (e.g. a multilingual one).
 -   **Knowledge Graph**: Structured `entities` and `relations` tables to link facts.
 -   **Advanced Graph Traversal**: Recursive queries to find "friends of friends" (Deep Graph).
--   **Mixed Clustering**: "Gravity Center" clustering that groups relevant Memories and Entities together (#6.1).
+-   **Topic Clustering**: "Gravity Center" clustering that groups active Memories by default (set `CLUSTER_INCLUDE_ENTITIES=true` to also include Entities).
 -   **The Archivist**: Configurable "Auto-Ingestion" strategies for automatic graph building.
 -   **Privacy-First**: Memory data is stored in your local SQLite database. No
     cloud API is required; optional LLM-backed features send their input only
     to the LLM endpoint you configure (`LLM_URL` or `OLLAMA_URL`, local by
     default). A cloud endpoint sends memory text off your machine.
 -   **Resource Efficient**: ~50MB - 200MB RAM usage. Optimized with `Float32Array` buffers.
--   **Enhanced NLP Extraction**: Extracts complex concepts ("optimized WGSL"), adjectives ("pragmatic"), entities, and relations with robust pattern matching.
--   **Time Tunnel**: Natural language date querying (e.g., "last week", "in 2025") for temporal recall.
+-   **Enhanced NLP Extraction**: Extracts entities and relations with robust pattern matching, with opt-in complex modifier+noun phrases (`EXTRACT_COMPLEX_CONCEPTS=true`, e.g., "optimized WGSL") and trait adjectives (`EXTRACT_TRAIT_ADJECTIVES=true`, e.g., "pragmatic").
+-   **Time Tunnel**: Natural language date querying (e.g., "yesterday", "last week", "March 2026", or localized dates via `MEMORY_LANGUAGE`) for temporal recall, plus explicit ISO `startDate` and `endDate` filters.
 -   **Todo System**: Integrated task management with automatic context injection and memory archival.
 -   **Entity Observations**: Normalized storage with "Smart Append" for evolving entity knowledge.
 
@@ -152,9 +152,32 @@ Control the server behavior via environment variables:
 | `OLLAMA_URL` | URL string | `http://localhost:11434/api/generate` | Older name for `LLM_URL`. Honoured only with `LLM_PROVIDER=ollama`. |
 | `OLLAMA_MODEL` | Model name | `llama3` | Older name for `LLM_MODEL`. Honoured only with `LLM_PROVIDER=ollama`. |
 | `OLLAMA_TIMEOUT_MS` | Integer (ms) | `15000` | Older name for `LLM_TIMEOUT_MS`. |
-| `ARCHIVIST_LANGUAGE` | Language code | `en` | Language hint for the offline NLP archivist. Non-English modes are accepted but have reduced extraction accuracy. |
+| `ARCHIVIST_LANGUAGE` | Language code | `en` | Legacy language hint for the offline `NlpArchivist` only. Does not affect recall stopwords or Time Tunnel (use `MEMORY_LANGUAGE` for those). Non-English modes are accepted but have reduced offline NLP accuracy. |
+| `MEMORY_LANGUAGE` | BCP-47 language tag | `en` | Selects the single active Chrono Time Tunnel locale (using the BCP-47 primary subtag, e.g. `de`, `de-DE`, `fr-FR`, `zh-Hans`) and enables opt-in German recall stopwords (unioned with English) when set to `de`. |
+| `MCP_TRANSPORT` | `stdio`, `http`, `streamable-http`, `sse` | `stdio` | Server transport mode. `http` / `streamable-http` runs stateless Streamable HTTP on `POST /mcp` and retires legacy `/sse` by default; `sse` enables deprecated legacy `/sse`. Passing `--http` on the CLI starts the HTTP server with `MCP_ENABLE_LEGACY_SSE` controlling `/sse`. |
+| `PORT` / `MCP_PORT` | Integer | `8320` | HTTP listen port in HTTP/SSE mode (`PORT` takes precedence over `MCP_PORT`). |
+| `HOST` | IP / hostname | `0.0.0.0` | Network interface bound by the HTTP server. |
+| `MCP_ENABLE_LEGACY_SSE` | `true`, `false` | `true` when `MCP_TRANSPORT` is `sse` or unset; `false` when `http` / `streamable-http` | Controls deprecated `/sse` and `/messages` endpoints (returns `410 Gone` when `false`). |
+| `MCP_AUTH_MODE` | `required`, `optional`, `disabled` | `required` if an auth key is configured, else `disabled` | HTTP Bearer authentication enforcement mode. |
+| `MCP_AUTH_KEY_FILE` | Path to file | unset | Path to a file containing the HTTP Bearer auth key (recommended, at least 24 characters). |
+| `MCP_AUTH_KEY` | String | unset | Inline HTTP Bearer auth key (at least 24 characters). Legacy `MCP_AUTH_TOKEN` / `AUTH_TOKEN` remains supported as a fallback. |
+| `MEMORY_MCP_ALLOWED_HOSTS` | Comma-separated `host:port` list | loopback wildcard ports (`localhost:*`, `127.0.0.1:*`, `[::1]:*`) | Allowed `Host` header patterns for DNS-rebinding protection (unlisted hosts receive HTTP `421`). Required for direct non-loopback requests unless a reverse proxy rewrites `Host`. |
+| `MCP_MAX_BODY_BYTES` | Integer (bytes) | `4194304` | Maximum JSON request body size for `POST /mcp` (larger payloads receive HTTP `413`). |
+| `MCP_CORS_ORIGIN` | Origin string | unset | Optional `Access-Control-Allow-Origin` header for browser clients; when unset, CORS headers are omitted and `OPTIONS` returns `405`. |
+| `MCP_TOOL_PROFILE` | `full`, `core-with-tasks`, `core-minimal` | `full` | Preset controlling which MCP tool groups are exposed (`full`: 24 tools, `core-with-tasks`: 18 tools, `core-minimal`: 13 tools). |
+| `ENABLE_GRAPH_WRITE_TOOLS` | `true`, `false` | `true` in all profiles | Override exposure of graph write tools (`create_entity`, `update_entity`, `delete_entity`, `create_relation`, `delete_relation`, `delete_observation`). |
+| `ENABLE_TASK_TOOLS` | `true`, `false` | `true` in `full` / `core-with-tasks`, `false` in `core-minimal` | Override exposure of conversation and task tools (`init_conversation`, `add_task`, `update_task_status`, `list_tasks`, `delete_task`). |
+| `ENABLE_TODO_TOOLS` | `true`, `false` | `true` in `full`, `false` otherwise | Override exposure of legacy todo tools (`add_todo`, `complete_todo`, `list_todos`). |
+| `ENABLE_CLI_TOOL` | `true`, `false` | `true` in `full`, `false` otherwise | Override exposure of the `cli` shorthand tool. |
+| `ENABLE_EXPORT_TOOL` | `true`, `false` | `true` in `full`, `false` otherwise | Override exposure of `export_memories`. |
+| `ENABLE_CLUSTER_TOOL` | `true`, `false` | `true` in `full`, `false` otherwise | Override exposure of `cluster_memories`. |
 | `USE_WORKER` | `true`, `false` | `false` | Run Archivist in a worker thread. Tool completion still waits for the worker acknowledgement so writes are durable. |
 | `ENABLE_CONSOLIDATE_TOOL` | `true`, `false` | `false` | Enable the `consolidate_context` tool for retrospective memory extraction. |
+| `ENABLE_PASSIVE_DECAY` | `true`, `false` | `true` | Enable time-based importance decay during recall scoring (`false` disables passive decay). |
+| `CHANGELOG_TTL_DAYS` | Integer (days) | `30` | Days routine `change-log` memories stay visible in default `recall` before automatic suppression (`0` disables). |
+| `CONVERSATION_TTL_DAYS` | Integer (days) | `7` | Days before unused taskless conversations are pruned on startup and every 24h (`0` disables). |
+| `MEMORY_MAX_TAGS` | Integer `1..32` | `8` | Maximum normalized tags stored per memory. |
+| `MEMORY_MAX_AUTO_ENTITIES` | Integer `0..20` | `5` | Maximum entities automatically extracted per memory by `NlpArchivist`. |
 | `TAG_MATCH_BOOST` | Float | `0.15` | Score boost for exact tag matches in `recall` results. Higher = stronger tag priority. |
 | `MEMORY_HALF_LIFE_WEEKS` | Float | `4.0` | Weeks until memory importance decays to 50%. Longer = slower decay. |
 | `MEMORY_CONSOLIDATION_FACTOR` | Float | `1.0` | Strength of explicit reinforcement-based consolidation. Passive recall does not affect it. |
@@ -166,11 +189,14 @@ Control the server behavior via environment variables:
 | `MEMORY_RECALL_FAMILIARITY_MAX_BOOST` | Float `0..0.05` | `0.03` | Maximum familiarity contribution for relevant memories. Exposure is deduplicated per memory, normalized-query hash, and UTC day. Set to `0` to disable recording and scoring. |
 | `MEMORY_RECALL_FAMILIARITY_WINDOW_DAYS` | Float `1..365` | `30` | Rolling UTC-day window used for familiarity exposure counts. |
 | `MEMORY_RECALL_FAMILIARITY_SATURATION` | Float `1..100` | `5` | Exposure count at which the bounded familiarity curve reaches about 63% of its maximum. |
-| `EXTRACT_COMPLEX_CONCEPTS` | `true`, `false` | `true` | Enable extraction of modifier+noun phrases (e.g., "optimized WGSL"). Set to `false` to disable. |
+| `EXTRACT_COMPLEX_CONCEPTS` | `true`, `false` | `false` | Opt-in extraction of modifier+noun phrases (e.g., "optimized WGSL") in `NlpArchivist`. Set to `true` to enable. |
+| `EXTRACT_TRAIT_ADJECTIVES` | `true`, `false` | `false` | Opt-in extraction of trait adjectives (e.g., "pragmatic") in `NlpArchivist`. Set to `true` to enable. |
+| `ENTITY_FUZZY_MATCH` | `1`, `0` | `1` | Enables restricted fuzzy typo matching for automatically extracted entity names (`0` disables it). |
+| `CLUSTER_INCLUDE_ENTITIES` | `true`, `false` | `false` | Include entities alongside active memories in `cluster_memories` (`false` clusters active memories only). |
 | `CONTEXT_TODO_LIMIT` | Integer | `5` | Max pending todos shown in `memory://current-context`. |
 | `EMBEDDING_MODEL` | Hugging Face model id | `Xenova/all-MiniLM-L6-v2` | Local `transformers.js` feature-extraction model. Must produce 384-dimensional vectors. See [Changing the embedding model](#changing-the-embedding-model). |
 | `EMBEDDING_DTYPE` | `fp32`, `fp16`, `q8`, `q4`, ... | model default | Optional `transformers.js` weight precision for `EMBEDDING_MODEL`. |
-| `EMBEDDING_CACHE_DIR` | Path to directory | `transformers.js` default | Where downloaded models are cached; useful for a persistent Docker volume. |
+| `EMBEDDING_CACHE_DIR` | Path to directory | `transformers.js` default (`/data/models` in Docker) | Where downloaded models (config, tokenizer, and ONNX weights) are cached; preconfigured to `/data/models` in `Dockerfile` and `docker-compose.yml`. |
 | `EMBEDDING_CONCURRENCY` | Integer | `5` | Max concurrent embedding operations for `remember_facts`. Higher values = faster batch processing but more CPU/memory usage. |
 | `EXTENSIONS_PATH` | Path to directory | (none) | Optional path to load custom tool extensions from external directory. Allows adding private/experimental tools without modifying the codebase. |
 
@@ -319,7 +345,7 @@ EMBEDDING_MODEL=Xenova/paraphrase-multilingual-MiniLM-L12-v2
   model has the wrong size or the database changes while it runs. With Docker
   Compose, stop the server and run it in a one-off container:
   `docker compose stop mcp-memory && docker compose run --rm mcp-memory node scripts/reembed.mjs --db /data/memory.db`
-  (add `--apply --backup /data/backups/memory-before-reembed.db` once the preview looks right; set `EMBEDDING_CACHE_DIR=/data/models` so downloaded weights persist outside the ephemeral container).
+  (add `--apply --backup /data/backups/memory-before-reembed.db` once the preview looks right; `EMBEDDING_CACHE_DIR=/data/models` is preconfigured in `Dockerfile` and `docker-compose.yml` so downloaded model files persist in the `/data` volume).
 - **Relevance thresholds.** `MEMORY_MIN_RELEVANCE` and
   `MEMORY_SEMANTIC_ONLY_MIN_RELEVANCE` are calibrated on the default model.
   Other models have a different similarity distribution: in a small Italian
@@ -409,8 +435,13 @@ candidates; transient chatter and unverified guesses are not.
     - **Hybrid retrieval**: Vector and FTS5 candidates are fetched
       independently and merged.
     - **Time recall**: Natural-language dates such as `yesterday`, `last week`,
-      and `in 2025` are inferred from the query. Use ISO `startDate` and
-      `endDate` for an explicit range.
+      and `March 2026` are inferred from the query using the single active Chrono
+      locale selected by `MEMORY_LANGUAGE` (BCP-47 primary subtag, default `en`;
+      for example `MEMORY_LANGUAGE=de` parses `gestern`, `letzte Woche`, and
+      `am 10. März 2026`). Bare-abbreviation and mid-word guards prevent false
+      triggers, and day-granularity dates normalize to full local calendar-day
+      bounds. Explicit ISO `startDate` and `endDate` filters always work
+      regardless of locale.
     - **Lifecycle-preserving**: Recall never changes importance, reinforcement
       count, lifecycle state, or the decay anchor.
     - **Bounded familiarity**: Active results record hashed, daily-deduplicated
@@ -447,8 +478,9 @@ candidates; transient chatter and unverified guesses are not.
     related memories, and either direct neighbors (`depth=1`) or one additional
     hop (`depth>1`). Text output includes a Mermaid graph; `json=true` returns
     nodes, edges, and related memories.
--   **`cluster_memories(k?)`**: Group both memories and entities into semantic
-    topics when embeddings are available.
+-   **`cluster_memories(k?)`**: Group active memories into semantic topics when
+    embeddings are available (set `CLUSTER_INCLUDE_ENTITIES=true` to also
+    include entities).
 
 Saved facts can populate the graph automatically through the configured
 archivist:
@@ -533,12 +565,19 @@ meaningful component tokens.
 Coverage and tag boosts consume only remaining score headroom instead of
 flattening many candidates to `1.0`.
 
-Temporal filtering is orthogonal to topical ranking. `recall` accepts ISO 8601
-`startDate` and `endDate`, or infers a date expression from the query with
-Chrono and removes that expression before topical matching. A query containing
-only a date can still return memories from that period, ordered by creation
-time. Date filters apply to `created_at`; they do not change decay or
-familiarity state.
+Temporal filtering is orthogonal to topical ranking. `recall` accepts explicit
+ISO 8601 `startDate` and `endDate` filters (which always work regardless of
+locale), or infers a date expression from the query with Chrono (for example
+`yesterday`, `last week`, or `March 2026`) and removes that expression before
+topical matching. `MEMORY_LANGUAGE` (default `en`, resolved via its BCP-47
+primary subtag) selects the single active Chrono locale across 12 allowlisted
+locales (`en`, `de`, `es`, `fr`, `it`, `ja`, `nl`, `pt`, `ru`, `sv`, `uk`,
+`zh`). Mid-word slice, bare short-weekday, and ambiguous bare-meridiem guards
+avoid spurious filters, and day-granularity matches without an explicit hour
+snap to local start-of-day (`00:00:00.000`) and end-of-day (`23:59:59.999`) so
+earlier-today and afternoon entries are preserved. A query containing only a
+date can still return memories from that period, ordered by creation time. Date
+filters apply to `created_at`; they do not change decay or familiarity state.
 
 Familiarity uses the same headroom rule:
 `boost = maxBoost * (1 - exp(-recentDistinctExposures / saturation))`.
@@ -605,7 +644,7 @@ Day 90: Unused memories decay to 50% importance (one half-life)
 #### Mixed Topic Clustering
 Group your knowledge into thematic clusters to see the big picture.
 - **Tool**: `cluster_memories(k=5)`
-- **Logic**: Clusters both Memories AND Entities to find semantic centers (e.g. "SpaceX" entity + "Launch was successful" memory).
+- **Logic**: Clusters active Memories by default; set `CLUSTER_INCLUDE_ENTITIES=true` to include Entities alongside Memories when finding semantic centers (e.g. "SpaceX" entity + "Launch was successful" memory).
 
 
 

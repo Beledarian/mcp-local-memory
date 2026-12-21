@@ -6,9 +6,11 @@ Every test uses assertions, isolated in-memory (`createTestDb()`) or temporary d
 Test modules:
 
 - `archivist-hygiene.test.ts` — Tag sanitization, changelog TTL, archivist precision gates, and tool profiles.
+- `embedding-model.test.ts`: Configurable `EMBEDDING_MODEL`, `EMBEDDING_CACHE_DIR` (`env.cacheDir`), dimension guard, `embedding_metadata` mismatch detection, and atomic `reembed`.
 - `entity-resolution.test.ts` — Canonical entity resolution, aliases, fuzzy/ending rules, and merges.
 - `graph-entity-matching.test.ts` — Manual entity creation, case normalization, and rename cascades.
 - `graph-surfaces.test.ts` — `read_graph` (alias lookup, provenance-first memories, BFS depth, Mermaid safety, Trap B/C), `context_provider` (ranking, neutral User/Agent lookup, Trap B/C, whole-word matching), and `clustering` (memory-only default, determinism, zero-norm safety).
+- `llm-provider.test.ts`: Switchable `ollama`/`openai` LLM provider config, JSON extraction, retries, timeouts, and original-language prompts.
 - `mcp-contract.test.ts` — End-to-end stdio MCP protocol contract (tools, resources, validation, CLI mutations).
 - `normalize-importance.test.ts` — Importance clamping and normalization maintenance script.
 - `packaging.test.ts` — Publish allowlist and package metadata checks.
@@ -16,6 +18,7 @@ Test modules:
 - `schema.test.ts` — Schema migrations, FTS backfill, and foreign-key cascade safety.
 - `scoring.test.ts` — Recall ranking, bounded familiarity, reinforcement, and lifecycle states.
 - `soul-maintenance.test.ts` — Extension baseline preservation and lifecycle filtering.
+- `temporal-locale.test.ts`: `MEMORY_LANGUAGE` BCP-47 resolution, allowlisted Chrono Time Tunnel locales, false-positive guards, and day-boundary normalization.
 - `transport-dual.test.ts` — Streamable HTTP (`/mcp`), auth hardening, host guard, and legacy SSE toggle.
 - `vector-integration.test.ts` — `sqlite-vec` / FTS fallback integration.
 

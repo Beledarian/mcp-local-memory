@@ -65,10 +65,11 @@ const escapeRegExp = (value: string): string =>
     value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const matchesWholeEntity = (haystack: string, entityName: string): boolean => {
-    const name = String(entityName ?? '').trim();
+    const name = String(entityName ?? '').trim().normalize('NFC');
     if (!name || !haystack) return false;
-    const pattern = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(name)}(?![A-Za-z0-9_])`, 'i');
-    return pattern.test(haystack);
+    const normalizedHaystack = haystack.normalize('NFC');
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(name)}(?![\\p{L}\\p{N}_])`, 'iu');
+    return pattern.test(normalizedHaystack);
 };
 
 const getActiveObservations = (db: Database, entityId: string, limit: number): Array<{ content: string }> => {

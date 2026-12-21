@@ -4,6 +4,7 @@ import {
   decayedImportance,
   getRecallScoringConfig,
   rankRecallCandidates,
+  tokenizeRecallQuery,
 } from "../src/lib/scoring.js";
 import {
   handleListRecent,
@@ -460,5 +461,312 @@ test("outdated memories are suppressed by default and explicitly restorable", as
     assert.equal(JSON.parse(visible.content[0].text).results[0].id, memoryId);
   } finally {
     db.close();
+  }
+});
+
+test("MEMORY_LANGUAGE configures scoring language without coupling ARCHIVIST_LANGUAGE", () => {
+  assert.equal(getRecallScoringConfig({}).language, "en");
+  assert.equal(
+    getRecallScoringConfig({ ARCHIVIST_LANGUAGE: "de" }).language,
+    "en",
+  );
+  assert.equal(
+    getRecallScoringConfig({ MEMORY_LANGUAGE: "de" }).language,
+    "de",
+  );
+  assert.equal(
+    getRecallScoringConfig({ MEMORY_LANGUAGE: "de-DE" }).language,
+    "de",
+  );
+  assert.equal(
+    getRecallScoringConfig({ MEMORY_LANGUAGE: "de_AT.UTF-8" }).language,
+    "de",
+  );
+  assert.equal(
+    getRecallScoringConfig({ MEMORY_LANGUAGE: "de,en" }).language,
+    "de",
+  );
+  assert.equal(
+    getRecallScoringConfig({ MEMORY_LANGUAGE: "en,de" }).language,
+    "en",
+  );
+  assert.equal(
+    getRecallScoringConfig({ MEMORY_LANGUAGE: "de;q=0.9" }).language,
+    "de",
+  );
+});
+
+test("default English recall tokenization preserves German-colliding tokens", () => {
+  const previousLang = process.env.MEMORY_LANGUAGE;
+  delete process.env.MEMORY_LANGUAGE;
+  try {
+    const tokens = tokenizeRecallQuery(
+      "MIT DER DAS ALS man war hat die bin bis den im am so dir",
+    );
+    assert.deepEqual(tokens, [
+      "mit",
+      "der",
+      "das",
+      "als",
+      "man",
+      "war",
+      "hat",
+      "die",
+      "bin",
+      "bis",
+      "den",
+      "im",
+      "am",
+      "so",
+      "dir",
+    ]);
+  } finally {
+    if (previousLang === undefined) {
+      delete process.env.MEMORY_LANGUAGE;
+    } else {
+      process.env.MEMORY_LANGUAGE = previousLang;
+    }
+  }
+});
+
+test("MEMORY_LANGUAGE=de strips trimmed German stopwords while preserving acronyms and negations", () => {
+  for (const tag of ["de", "de-DE", "de_AT.UTF-8", "de,en"]) {
+    assert.deepEqual(
+      tokenizeRecallQuery(
+        "Wie funktioniert das Caching mit dem Prüfungsamt?",
+        tag,
+      ),
+      ["funktioniert", "caching", "prüfungsamt"],
+    );
+  }
+
+  // Bilingual English + German stopword stripping and NFD normalization
+  assert.deepEqual(
+    tokenizeRecallQuery(
+      "The server for das Caching fu\u0308r u\u0308ber dem Prüfungsamt",
+      "de",
+    ),
+    ["server", "caching", "prüfungsamt"],
+  );
+
+  // ALL-CAPS ASCII acronym exemption & tech term preservation
+  assert.deepEqual(
+    tokenizeRecallQuery(
+      "MIT Lizenz und DER Zertifikat für DAS Speicher",
+      "de",
+    ),
+    ["mit", "lizenz", "der", "zertifikat", "das", "speicher"],
+  );
+  assert.deepEqual(
+    tokenizeRecallQuery("Der Server nutzt MIT", "de"),
+    ["server", "nutzt", "mit"],
+  );
+  assert.deepEqual(
+    tokenizeRecallQuery("EMBEDDING_CACHE_DIR", "de"),
+    ["embedding_cache_dir", "embedding", "cache", "dir"],
+  );
+  assert.deepEqual(
+    tokenizeRecallQuery("Red Hat /usr/bin man page", "de"),
+    ["red", "hat", "usr", "bin", "man", "page"],
+  );
+  // English stopwords still apply to uppercase segments (existing behavior)
+  assert.deepEqual(
+    tokenizeRecallQuery("READ_THE_DOCS", "de"),
+    ["read_the_docs", "read", "docs"],
+  );
+
+  // Negation and polarity words must NOT be stripped
+  assert.deepEqual(
+    tokenizeRecallQuery(
+      "nicht kein keine keinem keinen keiner keines ohne gegen mehr",
+      "de",
+    ),
+    [
+      "nicht",
+      "kein",
+      "keine",
+      "keinem",
+      "keinen",
+      "keiner",
+      "keines",
+      "ohne",
+      "gegen",
+      "mehr",
+    ],
+  );
+});
+
+test("German near-duplicate detection preserves contradicting negations", () => {
+  const config = getRecallScoringConfig({ MEMORY_LANGUAGE: "de" });
+  const ranked = rankRecallCandidates(
+    [],
+    [
+      {
+        id: "negated",
+        content:
+          "Das System nutzt Docker für die Datenbank in Produktion nicht mehr",
+        importance: 0.5,
+      },
+      {
+        id: "affirmative",
+        content: "Das System nutzt Docker für die Datenbank in Produktion",
+        importance: 0.5,
+      },
+    ],
+    "System nutzt Docker Datenbank Produktion",
+    5,
+    config,
+  );
+
+  assert.deepEqual(
+    ranked.map((candidate) => candidate.id).sort(),
+    ["affirmative", "negated"],
+  );
+});
+
+test("German recall ranking avoids the >=4-token semantic-only cliff", () => {
+  const candidate = {
+    id: "pruefungsamt",
+    content: "Das Prüfungsamt akzeptiert elektronische Anträge",
+    importance: 0.5,
+    distance: 0.72, // vectorScore = 0.64 (between 0.55 and 0.75)
+  };
+  const query = "Was sind die Regeln für das Prüfungsamt?";
+
+  const rankedEn = rankRecallCandidates(
+    [candidate],
+    [],
+    query,
+    5,
+    getRecallScoringConfig({ MEMORY_LANGUAGE: "en" }),
+  );
+  assert.equal(rankedEn.length, 0);
+
+  const rankedDe = rankRecallCandidates(
+    [candidate],
+    [],
+    query,
+    5,
+    getRecallScoringConfig({ MEMORY_LANGUAGE: "de" }),
+  );
+  assert.deepEqual(
+    rankedDe.map((item) => item.id),
+    ["pruefungsamt"],
+  );
+});
+
+test("stopword-only non-date queries fall back to raw tokens while date-only queries stay time-only", async () => {
+  assert.deepEqual(tokenizeRecallQuery("Was ist das?", "de"), []);
+  assert.deepEqual(
+    tokenizeRecallQuery("Was ist das?", "de", { fallbackToRaw: true }),
+    ["was", "ist", "das"],
+  );
+  assert.deepEqual(
+    tokenizeRecallQuery("der", "de", { fallbackToRaw: true }),
+    ["der"],
+  );
+  assert.deepEqual(tokenizeRecallQuery("MIT", "de"), ["mit"]);
+
+  const previousLang = process.env.MEMORY_LANGUAGE;
+  process.env.MEMORY_LANGUAGE = "de";
+  const db = createTestDb();
+  try {
+    const now = new Date();
+    const localYesterdayStart = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - 1,
+      0,
+      0,
+      0,
+      0,
+    );
+    const toSqliteUtc = (d: Date): string =>
+      d.toISOString().slice(0, 19).replace("T", " ");
+
+    const yesterdayMorning = toSqliteUtc(
+      new Date(localYesterdayStart.getTime() + 5 * 60 * 1000),
+    );
+    const fiveDaysAgo = toSqliteUtc(
+      new Date(localYesterdayStart.getTime() - 4 * 24 * 60 * 60 * 1000),
+    );
+
+    const insert = db.prepare(`
+      INSERT INTO memories(id, content, tags, importance, created_at, last_accessed)
+      VALUES (?, ?, '[]', 0.5, ?, ?)
+    `);
+    insert.run(
+      "stopword-hit",
+      "Was ist das eigentlich?",
+      fiveDaysAgo,
+      fiveDaysAgo,
+    );
+    insert.run(
+      "mit-hit",
+      "Dieses Projekt nutzt die MIT Lizenz.",
+      fiveDaysAgo,
+      fiveDaysAgo,
+    );
+    insert.run(
+      "yesterday-hit",
+      "Architektur Review Protokoll",
+      yesterdayMorning,
+      yesterdayMorning,
+    );
+
+    const stopwordRecall = await handleRecall(
+      db,
+      { embed: async () => new Array(384).fill(0) },
+      { query: "Was ist das?", limit: 5, json: true, debug: true },
+    );
+    assert.equal(stopwordRecall.isError, undefined);
+    const stopwordPayload = JSON.parse(stopwordRecall.content[0].text);
+    assert.notEqual(stopwordPayload.method, "none");
+    assert.equal(stopwordPayload.method, "fts");
+    assert.ok(
+      stopwordPayload.results.some((item: any) => item.id === "stopword-hit"),
+    );
+    assert.equal(
+      stopwordPayload.debug.some((line: string) =>
+        line.includes("Skipping vector search for a date-only query."),
+      ),
+      false,
+    );
+
+    const mitRecall = await handleRecall(
+      db,
+      { embed: async () => new Array(384).fill(0) },
+      { query: "MIT", limit: 5, json: true, debug: true },
+    );
+    const mitPayload = JSON.parse(mitRecall.content[0].text);
+    assert.equal(mitPayload.method, "fts");
+    assert.ok(mitPayload.results.some((item: any) => item.id === "mit-hit"));
+
+    const dateOnlyRecall = await handleRecall(
+      db,
+      { embed: async () => new Array(384).fill(0) },
+      { query: "Was war gestern?", limit: 5, json: true, debug: true },
+    );
+    const dateOnlyPayload = JSON.parse(dateOnlyRecall.content[0].text);
+    assert.equal(dateOnlyPayload.method, "time");
+    assert.ok(
+      dateOnlyPayload.results.some((item: any) => item.id === "yesterday-hit"),
+    );
+    assert.equal(
+      dateOnlyPayload.results.some((item: any) => item.id === "stopword-hit"),
+      false,
+    );
+    assert.ok(
+      dateOnlyPayload.debug.some((line: string) =>
+        line.includes("Skipping vector search for a date-only query."),
+      ),
+    );
+  } finally {
+    db.close();
+    if (previousLang === undefined) {
+      delete process.env.MEMORY_LANGUAGE;
+    } else {
+      process.env.MEMORY_LANGUAGE = previousLang;
+    }
   }
 });

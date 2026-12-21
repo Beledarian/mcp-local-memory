@@ -1,14 +1,24 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test, { mock } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
+import * as sqliteVec from 'sqlite-vec';
+import { initSchema } from '../src/db/schema.js';
 import { createTestDb } from './test-helpers.js';
 import {
   extractFallbackTags,
   isChangelogContent,
   isCleanEntityName,
+  isCorruptEntityName,
   sanitizeExtractedEntity,
   sanitizeTag,
   sanitizeTags,
 } from '../src/lib/tag_normalizer.js';
+import { getCurrentContext } from '../src/lib/context_provider.js';
 import {
   CompositeArchivist,
   getArchivist,
@@ -528,5 +538,268 @@ test('LlmArchivist Step 4 pre-validates both relation endpoints before creating 
   } finally {
     fetchMock.mock.restore();
     db.close();
+  }
+});
+
+test('sanitizeTag supports Unicode NFC slugs, namespaces, and CJK while rejecting junk', () => {
+  assert.equal(sanitizeTag('Universität'), 'universität');
+  assert.equal(sanitizeTag('München'), 'münchen');
+  assert.equal(sanitizeTag('Bücherei'), 'bücherei');
+  assert.equal(sanitizeTag('Straße'), 'straße');
+  assert.equal(sanitizeTag('Baden-Württemberg'), 'baden-württemberg');
+  assert.equal(sanitizeTag('Mu\u0308nchen'), 'münchen');
+  assert.equal(sanitizeTag('topic:München'), 'topic:münchen');
+  assert.equal(sanitizeTag('topic:Mu\u0308nchen'), 'topic:münchen');
+  assert.equal(sanitizeTag('東京'), '東京');
+
+  assert.equal(sanitizeTag('(München'), null);
+  assert.equal(sanitizeTag('„München“'), null);
+  assert.equal(sanitizeTag('topic:.foo'), null);
+  assert.equal(sanitizeTag('topic:a'), null);
+  assert.equal(sanitizeTag('2026'), null);
+  assert.equal(sanitizeTag('higher-'), null);
+  assert.equal(sanitizeTag('a\u0300\u0301\u0302b'), null);
+});
+
+test('isCleanEntityName, isCorruptEntityName, and sanitizeExtractedEntity handle Unicode and typographic quotes', () => {
+  for (const cleanName of [
+    'Universität',
+    'München',
+    'Bücherei',
+    'Straße',
+    'Universität Heidelberg',
+    'Baden-Württemberg',
+    "L'Équipe",
+    'L’Équipe',
+    'Mu\u0308nchen',
+    `A${'b'.repeat(39)}`,
+  ]) {
+    assert.equal(isCleanEntityName(cleanName), true, `Expected clean entity name: ${cleanName}`);
+  }
+
+  assert.equal(isCleanEntityName(`A${'b'.repeat(40)}`), false);
+  assert.equal(isCleanEntityName('„München“'), false);
+  assert.equal(isCleanEntityName('“Running ANOVA”'), false);
+  assert.equal(isCleanEntityName('‘Quoted’'), false);
+  assert.equal(isCleanEntityName('‚Quoted‘'), false);
+
+  assert.equal(isCorruptEntityName('„München'), true);
+  assert.equal(isCorruptEntityName('„München“'), true);
+  assert.equal(isCorruptEntityName('“Running ANOVA”'), true);
+  assert.equal(isCorruptEntityName('‘Quoted’'), true);
+  assert.equal(isCorruptEntityName('‚Quoted'), true);
+  assert.equal(isCorruptEntityName('Kepler’s'), false);
+  assert.equal(isCorruptEntityName('L’Équipe'), false);
+  assert.equal(isCorruptEntityName('.NET'), false);
+
+  assert.equal(sanitizeExtractedEntity('Mu\u0308nchen'), 'München');
+  assert.equal(sanitizeExtractedEntity('„München“'), 'München');
+  assert.equal(sanitizeExtractedEntity('“Universität Heidelberg”'), 'Universität Heidelberg');
+  assert.equal(sanitizeExtractedEntity('‘Bücherei’'), 'Bücherei');
+  assert.equal(sanitizeExtractedEntity('«Straße»'), 'Straße');
+  assert.equal(sanitizeExtractedEntity('L’Équipe'), 'L’Équipe');
+});
+
+test('extractFallbackTags preserves whole Unicode words without ASCII boundary truncation', () => {
+  const tags1 = extractFallbackTags(
+    'Die Universität München und die Bücherei in der Straße in Baden-Württemberg nutzen den ÖPNV.',
+    [],
+    8,
+  );
+  assert.ok(tags1.includes('öpnv'), `Expected öpnv in ${JSON.stringify(tags1)}`);
+  assert.ok(tags1.includes('universität'), `Expected universität in ${JSON.stringify(tags1)}`);
+  assert.ok(tags1.includes('münchen'), `Expected münchen in ${JSON.stringify(tags1)}`);
+  for (const fragment of ['universit', 'stra', 'pnv']) {
+    assert.ok(!tags1.includes(fragment), `Must not emit truncated fragment ${fragment}: ${JSON.stringify(tags1)}`);
+  }
+
+  const tags2 = extractFallbackTags(
+    'Bücherei Straße Baden-Württemberg TÜV',
+    [],
+    8,
+  );
+  assert.ok(tags2.includes('tüv'), `Expected tüv in ${JSON.stringify(tags2)}`);
+  assert.ok(tags2.includes('bücherei'), `Expected bücherei in ${JSON.stringify(tags2)}`);
+  assert.ok(tags2.includes('straße'), `Expected straße in ${JSON.stringify(tags2)}`);
+  assert.ok(tags2.includes('baden-württemberg'), `Expected baden-württemberg in ${JSON.stringify(tags2)}`);
+
+  const tagsNfd = extractFallbackTags('Mu\u0308nchen nutzt O\u0308PNV.', [], 8);
+  assert.ok(tagsNfd.includes('öpnv'), `Expected NFC öpnv in ${JSON.stringify(tagsNfd)}`);
+  assert.ok(tagsNfd.includes('münchen'), `Expected NFC münchen in ${JSON.stringify(tagsNfd)}`);
+});
+
+test('NlpArchivist preserves Unicode compounds/entities, avoids false subspan shadowing, and skips German articles', async () => {
+  const db = createTestDb();
+  try {
+    const embedder = new NoOpEmbedder();
+    const archivist = new NlpArchivist(db);
+
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Baden-Württemberg uses Universität.',
+      tags: ['region', 'education', 'germany'],
+    });
+
+    const names1 = (
+      db.prepare('SELECT name FROM entities ORDER BY name').all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    assert.ok(names1.includes('Baden-Württemberg'), `Expected Baden-Württemberg in ${JSON.stringify(names1)}`);
+    assert.ok(names1.includes('Universität'), `Expected Universität in ${JSON.stringify(names1)}`);
+    assert.ok(!names1.includes('Baden'), `Shadowed compound part Baden should be suppressed: ${JSON.stringify(names1)}`);
+    assert.ok(!names1.includes('Württemberg'), `Shadowed compound part Württemberg should be suppressed: ${JSON.stringify(names1)}`);
+    assert.ok(!names1.includes('Universit'), `Must not slice Universität: ${JSON.stringify(names1)}`);
+
+    const rels1 = db.prepare('SELECT source, target, relation FROM relations').all();
+    assert.deepEqual(rels1, [
+      { source: 'Baden-Württemberg', target: 'Universität', relation: 'uses' },
+    ]);
+
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Project Universität uses ÖPNV.',
+      tags: ['transit', 'project', 'germany'],
+    });
+    const relsAll = db.prepare('SELECT source, target, relation FROM relations ORDER BY source').all();
+    assert.ok(
+      relsAll.some((r: any) => r.source === 'Project Universität' && r.target === 'ÖPNV' && r.relation === 'uses'),
+      `Expected Project Universität -> ÖPNV relation in ${JSON.stringify(relsAll)}`,
+    );
+
+    // Distinct ASCII prefix "Universit" must NOT be falsely shadowed by "Project Universität"
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Project Universität connects to Universit.',
+      tags: ['shadow', 'unicode', 'hygiene'],
+    });
+    const shadowNames = (
+      db.prepare('SELECT name FROM entities ORDER BY name').all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    assert.ok(
+      shadowNames.includes('Universit'),
+      `Distinct entity Universit must not be falsely shadowed by Project Universität: ${JSON.stringify(shadowNames)}`,
+    );
+
+    await handleRememberFact(db, embedder, archivist, {
+      text: 'Das Prüfungsamt prüft Anträge. Der Server meldet Probleme. Die Bücherei öffnet. Ein Protokoll hilft. Eine Aufgabe bleibt.',
+      tags: ['german', 'articles', 'hygiene'],
+    });
+    const allNames = (
+      db.prepare('SELECT name FROM entities ORDER BY name').all() as Array<{ name: string }>
+    ).map((r) => r.name);
+    for (const article of ['Der', 'Die', 'Das', 'Ein', 'Eine']) {
+      assert.ok(!allNames.includes(article), `Must not auto-extract German article "${article}": ${JSON.stringify(allNames)}`);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('getCurrentContext uses Unicode NFC whole-word matching and filters typographic-quoted corrupt entities', () => {
+  const db = createTestDb();
+  try {
+    db.prepare(`
+      INSERT INTO entities (id, name, type, observations, importance, auto_generated) VALUES
+        ('e-top-1', 'TopPriorityOne', 'Project', '[]', 0.9, 0),
+        ('e-top-2', 'TopPriorityTwo', 'Project', '[]', 0.85, 0),
+        ('e-corrupt', '„München“', 'Concept', '[]', 0.95, 1),
+        ('e-slice', 'Universit', 'Concept', '[]', 0.3, 0),
+        ('e-uni', 'Universität', 'Concept', '[]', 0.2, 0),
+        ('e-muc', 'München', 'Place', '[]', 0.2, 0)
+    `).run();
+    db.prepare(`
+      INSERT INTO memories (id, content, tags, importance, lifecycle_state)
+      VALUES ('m-uni', 'Besuch an der Universität Mu\u0308nchen.', '["münchen"]', 0.5, 'active')
+    `).run();
+
+    const ctx = getCurrentContext(db, {
+      windowLimit: 2500,
+      maxEntities: 2,
+      maxMemories: 5,
+      todoLimit: 5,
+    });
+    assert.ok(ctx.includes('- Universität [Concept]'), `Expected Unicode entity Universität in context:\n${ctx}`);
+    assert.ok(ctx.includes('- München [Place]'), `Expected NFC-matched entity München in context:\n${ctx}`);
+    assert.ok(!ctx.includes('- Universit ['), `ASCII prefix Universit must not match Universität:\n${ctx}`);
+    assert.ok(!ctx.includes('„München“'), `Typographic-quoted corrupt entity must be filtered out:\n${ctx}`);
+  } finally {
+    db.close();
+  }
+});
+
+test('scripts/retag-memories.mjs --dry-run preserves Unicode entities, .NET, and manual German predicates while pruning legacy auto_generated=0 junk', (t) => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const distNormalizer = path.join(repoRoot, 'dist', 'lib', 'tag_normalizer.js');
+  const distEmbeddings = path.join(repoRoot, 'dist', 'lib', 'embeddings.js');
+  const srcNormalizer = path.join(repoRoot, 'src', 'lib', 'tag_normalizer.ts');
+
+  if (
+    !fs.existsSync(distNormalizer) ||
+    !fs.existsSync(distEmbeddings) ||
+    fs.statSync(distNormalizer).mtimeMs < fs.statSync(srcNormalizer).mtimeMs
+  ) {
+    t.skip('dist/lib/tag_normalizer.js is missing or stale relative to src/lib/tag_normalizer.ts (run npm run build first)');
+    return;
+  }
+
+  try {
+    sqliteVec.getLoadablePath();
+  } catch (err) {
+    t.skip(`sqlite-vec loadable extension unavailable on ${process.platform}/${process.arch}: ${(err as Error).message}`);
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retag-hygiene-'));
+  const dbPath = path.join(tmpDir, 'test.db');
+
+  try {
+    const db = new Database(dbPath);
+    try {
+      sqliteVec.load(db);
+      initSchema(db);
+
+      db.prepare(`
+        INSERT INTO memories (id, content, tags, importance, lifecycle_state)
+        VALUES ('m-de', 'Die Universität München nutzt ÖPNV in der Straße.', '["Universität","München"]', 0.5, 'active')
+      `).run();
+
+      db.prepare(`
+        INSERT INTO entities (id, name, type, observations, importance, auto_generated) VALUES
+          ('e-uni', 'Universität', 'Concept', '[]', 0.5, 1),
+          ('e-muc', 'München', 'Place', '[]', 0.5, 0),
+          ('e-bue', 'Bücherei', 'Concept', '[]', 0.5, 1),
+          ('e-str', 'Straße', 'Place', '[]', 0.5, 0),
+          ('e-net', '.NET', 'Concept', '[]', 0.5, 0),
+          ('e-junk-trait', 'pragmatic', 'Trait', '[]', 0.5, 0),
+          ('e-junk-lower', 'is running', 'Concept', '[]', 0.5, 0),
+          ('e-junk-stop', 'Modified', 'Concept', '[]', 0.5, 0)
+      `).run();
+
+      db.prepare(`
+        INSERT INTO relations (source, target, relation, auto_generated) VALUES
+          ('München', 'Universität', 'gehört_zu', 0),
+          ('München', 'Straße', 'is', 0)
+      `).run();
+
+      db.pragma('journal_mode = DELETE');
+    } finally {
+      db.close();
+    }
+
+    const scriptPath = path.join(repoRoot, 'scripts', 'retag-memories.mjs');
+    const stdout = execFileSync(process.execPath, [scriptPath, '--db', dbPath, '--dry-run'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+
+    const match = stdout.match(/=== HYGIENE SUMMARY ===\s*(\{[\s\S]*?\})\s*(?:===|$)/);
+    assert.ok(match, `Expected HYGIENE SUMMARY JSON in stdout:\n${stdout}`);
+    const summary = JSON.parse(match[1]);
+
+    assert.equal(summary.mode, 'DRY-RUN');
+    assert.equal(summary.entitiesTotal, 8);
+    assert.equal(summary.entitiesPruned, 3, `Expected exact 3 legacy junk entities pruned: ${JSON.stringify(summary)}`);
+    assert.equal(summary.entitiesRemaining, 5, `Expected exact 5 clean entities remaining: ${JSON.stringify(summary)}`);
+    assert.equal(summary.relationsTotal, 2);
+    assert.equal(summary.relationsPruned, 1, `Expected exact 1 junk relation pruned: ${JSON.stringify(summary)}`);
+    assert.equal(summary.relationsRemaining, 1, `Expected exact 1 manual German relation remaining: ${JSON.stringify(summary)}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

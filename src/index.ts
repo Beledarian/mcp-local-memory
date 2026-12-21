@@ -15,7 +15,6 @@ import { getDb, RESOLVED_DB_PATH } from "./db/client.js";
 import { initSchema } from "./db/schema.js";
 import { getEmbedder, getEmbeddingConfig } from "./lib/embeddings.js";
 import { checkEmbeddingModel, embeddingMismatchWarning } from "./lib/embedding_metadata.js";
-import * as chrono from 'chrono-node';
 import {
   CREATE_ENTITY_TOOL,
   CREATE_RELATION_TOOL,
