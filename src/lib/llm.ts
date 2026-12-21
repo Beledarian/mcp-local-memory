@@ -42,8 +42,18 @@ const positiveNumber = (value: string | undefined): number | undefined => {
  * (`http://host:1234/v1`) and returns the full chat completions URL.
  */
 export const normalizeOpenAiUrl = (url: string): string => {
-    const trimmed = url.trim().replace(/\/+$/, '');
-    return /\/chat\/completions$/i.test(trimmed) ? trimmed : `${trimmed}/chat/completions`;
+    const trimmed = url.trim();
+    try {
+        const parsed = new URL(trimmed);
+        const cleanPath = parsed.pathname.replace(/\/+$/, '');
+        parsed.pathname = /\/chat\/completions$/i.test(cleanPath)
+            ? cleanPath
+            : `${cleanPath}/chat/completions`;
+        return parsed.toString();
+    } catch {
+        const clean = trimmed.replace(/\/+$/, '');
+        return /\/chat\/completions$/i.test(clean) ? clean : `${clean}/chat/completions`;
+    }
 };
 
 /** Endpoint for logs: origin and path only, so credentials or query keys never reach stderr. */
@@ -96,7 +106,10 @@ export const resolveLlmConfig = (env: Env = process.env): LlmConfig => {
  */
 export const extractJsonObject = (text: string): any => {
     try {
-        return JSON.parse(text);
+        const parsed = JSON.parse(text);
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed;
+        }
     } catch {
         // fall through to scanning
     }
@@ -163,9 +176,10 @@ export const generateJson = async (
     config: LlmConfig = resolveLlmConfig(),
 ): Promise<any> => {
     let response = await post(prompt, config, true);
-    // Some OpenAI-compatible servers (e.g. LM Studio) reject
-    // response_format json_object; retry once without it.
-    if (config.provider === 'openai' && response.status === 400) {
+    // Some OpenAI-compatible servers (e.g. LM Studio, FastAPI/vLLM) reject
+    // response_format json_object with 400 or 422; retry once without it.
+    if (config.provider === 'openai' && (response.status === 400 || response.status === 422)) {
+        await response.body?.cancel?.().catch(() => {});
         response = await post(prompt, config, false);
     }
     if (!response.ok) {

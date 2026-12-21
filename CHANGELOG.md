@@ -14,8 +14,9 @@ All notable changes to this project are documented here. The format is based on
   `LLM_URL`, `LLM_MODEL`, `LLM_API_KEY` (sent as a Bearer header only when set)
   and `LLM_TIMEOUT_MS`. Replies that are not pure JSON are tolerated, and a
   server that rejects `response_format` is retried once without it.
-- The archivist prompt asks the model to keep entity names and observations in
-  the text's original language instead of translating them.
+- The LLM prompts for the archivist, consolidation, and cluster labeling ask the
+  model to keep entity names, observations, extracted facts, tags, and cluster
+  titles in the text's original language instead of translating them.
 
 ### Changed
 
@@ -23,8 +24,9 @@ All notable changes to this project are documented here. The format is based on
   `OLLAMA_URL`, `OLLAMA_MODEL` and `OLLAMA_TIMEOUT_MS` still work as fallbacks
   (`OLLAMA_URL` and `OLLAMA_MODEL` only with the `ollama` provider). There is no
   cloud default; a cloud `LLM_URL` sends memory text off the machine.
-- An unknown `LLM_PROVIDER` disables the `llm` archivist with an error log
-  instead of guessing an endpoint.
+- An unknown `LLM_PROVIDER` disables the `llm` archivist and skips LLM cluster
+  labeling with a single error log instead of guessing an endpoint or failing
+  per cluster.
 
 ## [2.3.0] - 2026-12-09
 

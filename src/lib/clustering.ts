@@ -1,6 +1,6 @@
 import { Database } from 'better-sqlite3';
 import { isCorruptEntityName } from './tag_normalizer.js';
-import { generateJson } from './llm.js';
+import { generateJson, resolveLlmConfig, type LlmConfig } from './llm.js';
 
 interface ClusterPoint {
     id: string;
@@ -213,6 +213,20 @@ export class MemoryClusterer {
 
         // 4. Generate Results
         const results: ClusterResult[] = [];
+        let llmConfig: LlmConfig | null = null;
+        const useLlmLabeling = (process.env.ARCHIVIST_STRATEGY ?? '')
+            .split(',')
+            .map((s) => s.trim().toLowerCase())
+            .includes('llm');
+        if (useLlmLabeling) {
+            try {
+                llmConfig = resolveLlmConfig();
+            } catch (err) {
+                console.error(
+                    `[Clusterer] LLM labeling disabled: ${err instanceof Error ? err.message : String(err)}`,
+                );
+            }
+        }
 
         for (let c = 0; c < effectiveK; c++) {
             const clusterPoints = points.filter((_, i) => assignments[i] === c);
@@ -232,19 +246,22 @@ export class MemoryClusterer {
             let label = `Topic: ${centerPoint.content.substring(0, 20)}...`;
 
             // Try LLM Labeling
-            if (process.env.ARCHIVIST_STRATEGY?.includes('llm')) {
+            if (llmConfig) {
                 try {
                     const prompt = `
                         Generate a short 2-3 word TITLE for this cluster of memories.
+                        Keep the title in the original language of the examples; do not translate it.
                         Examples:
                         ${examples.map((e) => `- ${e}`).join('\n')}
                         
                         Return JSON: { "title": "My Title" }
                     `;
-                    const json = await generateJson(prompt);
-                    if (json?.title) label = json.title;
+                    const json = await generateJson(prompt, llmConfig);
+                    if (typeof json?.title === 'string' && json.title.trim()) {
+                        label = json.title.trim();
+                    }
                 } catch (e) {
-                    console.error("LLM Labeling failed", e);
+                    console.error("[Clusterer] LLM labeling failed:", e);
                 }
             }
 

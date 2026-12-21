@@ -144,9 +144,9 @@ Control the server behavior via environment variables:
 | `CONTEXT_WINDOW_LIMIT` | Integer | `2500` | Approximate token budget for `memory://current-context` (implemented as 4 characters per token). |
 | `CONTEXT_MAX_ENTITIES` | Integer | `10` | Max high-importance entities in context. |
 | `CONTEXT_MAX_MEMORIES` | Integer | `10` | Max recent memories in context. |
-| `LLM_PROVIDER` | `ollama`, `openai` | `ollama` | API used by the optional LLM archivist, consolidation, and cluster labeling paths. `ollama` posts to Ollama `/api/generate` with `format: "json"`; `openai` posts to any OpenAI-compatible `/v1/chat/completions` server (LM Studio, llama.cpp server, vLLM, OpenRouter, OpenAI) with `response_format: {"type": "json_object"}`, retrying once without it if the server rejects it, and takes the first JSON object from the reply. An unknown value disables the `llm` archivist with an error log. |
+| `LLM_PROVIDER` | `ollama`, `openai` | `ollama` | API used by the optional LLM archivist, consolidation, and cluster labeling paths. `ollama` posts to Ollama `/api/generate` with `format: "json"`; `openai` posts to any OpenAI-compatible `/v1/chat/completions` server (LM Studio, llama.cpp server, vLLM, OpenRouter, OpenAI) with `response_format: {"type": "json_object"}`, retrying once without it if the server rejects it, and takes the first JSON object from the reply. An unknown value disables the `llm` archivist and skips LLM cluster labeling with an error log. |
 | `LLM_URL` | URL string | `ollama`: `OLLAMA_URL`, else `http://localhost:11434/api/generate`; `openai`: `http://localhost:1234/v1/chat/completions` | Full LLM endpoint. For `openai`, a base URL such as `http://host:1234/v1` is completed to `/v1/chat/completions`. There is no cloud default. |
-| `LLM_MODEL` | Model name | `ollama`: `OLLAMA_MODEL`, else `llama3`; `openai`: `llama3` | Model requested from the endpoint. For non-English memories choose a multilingual model; the archivist prompt asks the model to keep entity names and observations in the text's original language. |
+| `LLM_MODEL` | Model name | `ollama`: `OLLAMA_MODEL`, else `llama3`; `openai`: `llama3` | Model requested from the endpoint. For non-English memories choose a multilingual model; the LLM prompts ask the model to keep entity names, observations, extracted facts, tags, and cluster titles in the text's original language. |
 | `LLM_API_KEY` | String | unset | Sent as `Authorization: Bearer <key>` only when set (both providers). Never logged. |
 | `LLM_TIMEOUT_MS` | Integer (ms) | `OLLAMA_TIMEOUT_MS`, else `15000` | Request timeout. A hung LLM is aborted and the memory is saved without LLM extraction. |
 | `OLLAMA_URL` | URL string | `http://localhost:11434/api/generate` | Older name for `LLM_URL`. Honoured only with `LLM_PROVIDER=ollama`. |
@@ -482,7 +482,7 @@ still referenced elsewhere.
 ### Retrospective Extraction
 -   **`consolidate_context(text, strategy?, limit?)`** *(OPT-IN via `ENABLE_CONSOLIDATE_TOOL=true`)*: Extract important facts from a brief conversation summary (~50-100 tokens). Uses NLP or LLM to identify novel memories the agent might have missed explicitly saving. Returns extracted facts for agent to selectively save.
     - **Enable**: Set `ENABLE_CONSOLIDATE_TOOL=true` in your MCP server environment variables
-    - **`strategy`**: `'nlp'` (fast, offline, default) or `'llm'` (thorough, requires Ollama)
+    - **`strategy`**: `'nlp'` (fast, offline, default) or `'llm'` (thorough, uses the configured LLM provider: Ollama or OpenAI-compatible)
     - **Token Cost**: ~80 tokens (summary input) + **~200 tokens (if strategy='llm')** = **~280 tokens total (LLM)** or **~80 tokens (NLP only)**
     - **Example**: `consolidate_context(text="Discussed Python for data science, TypeScript frustrations, CEOSim project", strategy="llm")`
 

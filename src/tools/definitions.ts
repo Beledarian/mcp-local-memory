@@ -284,7 +284,7 @@ export const CONSOLIDATE_CONTEXT_TOOL: any = {
       strategy: {
         type: "string",
         enum: ["nlp", "llm"],
-        description: "Extraction strategy: 'nlp' (fast, offline) or 'llm' (thorough, requires Ollama). Default: 'nlp'."
+        description: "Extraction strategy: 'nlp' (fast, offline) or 'llm' (thorough, uses the configured LLM provider: Ollama or OpenAI-compatible). Default: 'nlp'."
       },
       limit: {
         type: "number",

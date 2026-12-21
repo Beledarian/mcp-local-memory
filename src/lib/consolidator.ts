@@ -110,6 +110,7 @@ RULES:
 - Extract SPECIFIC facts (e.g., "User prefers Python for data science" not "User likes programming")
 - SKIP facts already in memory
 - Focus on: preferences, goals, projects, decisions, key learnings
+- Keep extracted facts and tags in the original language of the text; do not translate them
 
 Existing memories (do not duplicate):
 ${recentMemories.map((m) => `- ${m.content}`).join('\n')}
@@ -127,7 +128,7 @@ Return JSON:
         try {
             const json = await generateJson(prompt);
 
-            if (!json.facts || !Array.isArray(json.facts)) {
+            if (!json?.facts || !Array.isArray(json.facts)) {
                 console.error('[Consolidator:LLM] Invalid response format');
                 return [];
             }
