@@ -103,7 +103,7 @@ The configured archivist may derive entities and relations:
 
 - `passive`: no automatic extraction;
 - `nlp`: offline rule/NLP extraction;
-- `llm`: sends saved text to the configured `OLLAMA_URL`.
+- `llm`: sends saved text to the configured LLM endpoint (`LLM_URL`, or `OLLAMA_URL`).
 
 ## Entities and Relations
 
@@ -180,7 +180,7 @@ The database defaults to `~/.memory/memory.db` and can be overridden with
 repair, and never delete it as routine troubleshooting.
 
 Memory storage is local. The embedding model may be downloaded on first use.
-The optional `llm` strategy sends text to the exact `OLLAMA_URL` configured by
+The optional `llm` strategy sends text to the exact `LLM_URL` (or `OLLAMA_URL`) configured by
 the operator; that endpoint should be treated as a data boundary.
 
 On Windows ARM64, the package uses its checksum-verified bundled

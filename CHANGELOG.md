@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Switchable LLM for the `llm` archivist, consolidation and cluster labels.
+  `LLM_PROVIDER=openai` talks to any OpenAI-compatible `/v1/chat/completions`
+  server (LM Studio, llama.cpp server, vLLM, OpenRouter, OpenAI), with
+  `LLM_URL`, `LLM_MODEL`, `LLM_API_KEY` (sent as a Bearer header only when set)
+  and `LLM_TIMEOUT_MS`. Replies that are not pure JSON are tolerated, and a
+  server that rejects `response_format` is retried once without it.
+- The LLM prompts for the archivist, consolidation, and cluster labeling ask the
+  model to keep entity names, observations, extracted facts, tags, and cluster
+  titles in the text's original language instead of translating them.
+
+### Changed
+
+- Existing configs behave as before: the default provider is `ollama`, and
+  `OLLAMA_URL`, `OLLAMA_MODEL` and `OLLAMA_TIMEOUT_MS` still work as fallbacks
+  (`OLLAMA_URL` and `OLLAMA_MODEL` only with the `ollama` provider). There is no
+  cloud default; a cloud `LLM_URL` sends memory text off the machine.
+- An unknown `LLM_PROVIDER` disables the `llm` archivist and skips LLM cluster
+  labeling with a single error log instead of guessing an endpoint or failing
+  per cluster.
+
 ## [2.3.0] - 2026-12-09
 
 ### Added
@@ -226,6 +250,8 @@ All notable changes to this project are documented here. The format is based on
   `--apply --backup <new-path>` arguments.
 - WSL users should place scoring variables inside the Linux command environment;
   Windows-side MCP environment entries may not reach the Linux process.
+[Unreleased]: https://github.com/Beledarian/mcp-local-memory/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/Beledarian/mcp-local-memory/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/Beledarian/mcp-local-memory/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/Beledarian/mcp-local-memory/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/Beledarian/mcp-local-memory/compare/v2.0.1...v2.1.0

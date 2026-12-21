@@ -1,5 +1,6 @@
 import { Database } from 'better-sqlite3';
 import nlp from 'compromise';
+import { generateJson } from './llm.js';
 
 type EmbedderFn = (text: string) => Promise<number[]>;
 
@@ -103,17 +104,13 @@ export class Consolidator {
             LIMIT 10
         `).all() as any[];
 
-        const ollamaUrl = process.env.OLLAMA_URL || 'http://localhost:11434/api/generate';
-        const ollamaModel = process.env.OLLAMA_MODEL || 'llama3';
-        const parsedTimeout = Number(process.env.OLLAMA_TIMEOUT_MS);
-        const ollamaTimeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 15_000;
-
         const prompt = `Extract 3-5 specific, memorable facts from this conversation summary.
 
 RULES:
 - Extract SPECIFIC facts (e.g., "User prefers Python for data science" not "User likes programming")
 - SKIP facts already in memory
 - Focus on: preferences, goals, projects, decisions, key learnings
+- Keep extracted facts and tags in the original language of the text; do not translate them
 
 Existing memories (do not duplicate):
 ${recentMemories.map((m) => `- ${m.content}`).join('\n')}
@@ -129,27 +126,9 @@ Return JSON:
 }`;
 
         try {
-            const response = await fetch(ollamaUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                signal: AbortSignal.timeout(ollamaTimeoutMs),
-                body: JSON.stringify({
-                    model: ollamaModel,
-                    prompt,
-                    stream: false,
-                    format: 'json'
-                })
-            });
+            const json = await generateJson(prompt);
 
-            if (!response.ok) {
-                console.error(`[Consolidator:LLM] Failed: ${response.statusText}`);
-                return [];
-            }
-
-            const data = await response.json();
-            const json = JSON.parse(data.response);
-
-            if (!json.facts || !Array.isArray(json.facts)) {
+            if (!json?.facts || !Array.isArray(json.facts)) {
                 console.error('[Consolidator:LLM] Invalid response format');
                 return [];
             }

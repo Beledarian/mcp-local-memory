@@ -24,7 +24,9 @@ required cloud service.
 - **Structured context:** entities, relations, observations, conversations,
   tasks, and todos live beside free-form memories.
 - **Local by default:** memory data stays in your configured SQLite file.
-  Optional LLM features send input only to the `OLLAMA_URL` you configure.
+  Optional LLM features send input only to the LLM endpoint you configure
+  (`LLM_URL` or `OLLAMA_URL`, a local server by default). A cloud endpoint
+  sends memory text off your machine.
 
 For every option and tool, see the
 [extended guide](docs/extended-guide.md).
@@ -116,7 +118,12 @@ Configure your remote MCP client (`mcp_config.json`):
 | `PORT` / `MCP_PORT` | `8320` | HTTP port when running in SSE mode. |
 | `MCP_AUTH_TOKEN` | unset | Optional Bearer token for remote SSE authentication. |
 | `ARCHIVIST_STRATEGY` | `nlp` | `passive`, `nlp`, `llm`, or a comma-separated combination. |
-| `OLLAMA_URL` | `http://localhost:11434/api/generate` | Optional LLM generation endpoint. |
+| `LLM_PROVIDER` | `ollama` | LLM API used by the `llm` archivist, consolidation and cluster labels: `ollama` (Ollama `/api/generate`) or `openai` (any OpenAI-compatible `/v1/chat/completions` server, such as LM Studio, llama.cpp server, vLLM, OpenRouter or OpenAI). |
+| `LLM_URL` | `ollama`: `OLLAMA_URL`, else `http://localhost:11434/api/generate`; `openai`: `http://localhost:1234/v1/chat/completions` | LLM endpoint. For `openai` a base URL ending in `/v1` also works. |
+| `LLM_MODEL` | `ollama`: `OLLAMA_MODEL`, else `llama3`; `openai`: `llama3` | Model name. For non-English memories choose a multilingual model. |
+| `LLM_API_KEY` | unset | Sent as `Authorization: Bearer <key>` only when set. |
+| `LLM_TIMEOUT_MS` | `OLLAMA_TIMEOUT_MS`, else `15000` | Request timeout; a hung LLM is aborted after this. |
+| `OLLAMA_URL` | `http://localhost:11434/api/generate` | Older name for `LLM_URL`, still honoured with `LLM_PROVIDER=ollama` (ignored with `openai`). |
 | `MEMORY_SEMANTIC_WEIGHT` | `0.9` | Retrieval relevance versus decayed importance. |
 | `MEMORY_MIN_RELEVANCE` | `0.55` | Minimum relevance required before a candidate can be returned. |
 | `MEMORY_RECALL_FAMILIARITY_MAX_BOOST` | `0.03` | Maximum temporary familiarity contribution; `0` disables future recording and scoring but does not purge existing rows. |
@@ -125,6 +132,11 @@ Configure your remote MCP client (`mcp_config.json`):
 | `USE_WORKER` | `false` | Run archivist processing in a worker while retaining durable acknowledgement. |
 | `EXTENSIONS_PATH` | unset | Directory containing opt-in JavaScript extensions. |
 | `EMBEDDING_MODEL` | `Xenova/all-MiniLM-L6-v2` | Local embedding model; must produce 384-dimensional vectors. See [Changing the embedding model](docs/extended-guide.md#changing-the-embedding-model). |
+
+> **Privacy warning:** `ARCHIVIST_STRATEGY=llm` sends the text of every saved
+> memory to `LLM_URL`. If that is a cloud service (OpenAI, OpenRouter or any
+> remote host), your memory text leaves this machine and is stored and processed
+> under that provider's terms. Keep the endpoint local if that is not acceptable.
 
 All scoring, context, archivist, task, and extension variables are documented
 in the [configuration reference](docs/extended-guide.md#configuration).
@@ -167,8 +179,9 @@ Free-form memories and structured knowledge complement each other:
   `Project A --[uses]--> SQLite`. Creating a relation also creates any missing
   endpoint as an `Unknown` entity.
 - **Automatic extraction** can identify entities and relations while saving a
-  fact. Use `ARCHIVIST_STRATEGY=nlp` for local extraction, `llm` for the
-  configured Ollama endpoint, or `passive` for manual graph maintenance.
+  fact. Use `ARCHIVIST_STRATEGY=nlp` for local extraction (best for English), `llm`
+  for the configured LLM endpoint (keeps entity names in the text's language),
+  or `passive` for manual graph maintenance.
 - **Graph exploration** can return an overview or a centered one- or two-hop
   neighborhood with entity observations, relations, and related memories.
 - **Graph maintenance** supports renaming, merging, or deleting entities,
