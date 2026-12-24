@@ -17,6 +17,7 @@ services:
       - HOST=0.0.0.0
       - MEMORY_DB_PATH=/data/memory.db
       - EXTENSIONS_PATH=/data/extensions
+      - EMBEDDING_CACHE_DIR=/data/models
       - ARCHIVIST_STRATEGY=nlp
       - CONTEXT_MAX_ENTITIES=10
       - CONTEXT_MAX_MEMORIES=10
@@ -36,6 +37,17 @@ services:
       # - MCP_AUTH_MODE=required
       # - MCP_AUTH_KEY_FILE=/run/secrets/mcp-memory/auth-key
       # - MEMORY_MCP_ALLOWED_HOSTS=localhost:8320,127.0.0.1:8320
+      # Optional multilingual embeddings & recall language:
+      # - EMBEDDING_MODEL=Xenova/paraphrase-multilingual-MiniLM-L12-v2
+      # - MEMORY_LANGUAGE=de
+      # - MEMORY_SEMANTIC_ONLY_MIN_RELEVANCE=0.65
+      # Optional LLM provider (Ollama or OpenAI-compatible):
+      # - ARCHIVIST_STRATEGY=llm
+      # - LLM_PROVIDER=openai
+      # - LLM_URL=http://host.docker.internal:1234/v1/chat/completions
+      # - LLM_MODEL=llama3
+      # - LLM_API_KEY=your-api-key
+      # - LLM_TIMEOUT_MS=15000
     volumes:
       - ~/.memory:/data
       # - ./secrets:/run/secrets/mcp-memory:ro

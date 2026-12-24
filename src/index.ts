@@ -15,7 +15,6 @@ import { getDb, RESOLVED_DB_PATH } from "./db/client.js";
 import { initSchema } from "./db/schema.js";
 import { getEmbedder, getEmbeddingConfig } from "./lib/embeddings.js";
 import { checkEmbeddingModel, embeddingMismatchWarning } from "./lib/embedding_metadata.js";
-import * as chrono from 'chrono-node';
 import {
   CREATE_ENTITY_TOOL,
   CREATE_RELATION_TOOL,
@@ -54,9 +53,9 @@ import { startSseServer } from "./server/sse.js";
 const require = createRequire(import.meta.url);
 const PKG_VERSION: string = (() => {
   try {
-    return require("../package.json").version || "2.3.0";
+    return require("../package.json").version || "2.4.0";
   } catch {
-    return "2.3.0";
+    return "2.4.0";
   }
 })();
 

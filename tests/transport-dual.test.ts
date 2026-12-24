@@ -8,11 +8,15 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { startSseServer } from '../src/server/sse.js';
 
+const PKG_VERSION: string = JSON.parse(
+  fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+).version;
+
 const TEST_KEY = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4'; // 32 chars (>=24)
 
 function createDummyServer(): Server {
   const server = new Server(
-    { name: 'mcp-local-memory-test', version: '2.3.0' },
+    { name: 'mcp-local-memory-test', version: PKG_VERSION },
     { capabilities: { tools: {} } }
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -63,7 +67,7 @@ test('Stateless Streamable HTTP (/mcp), Auth Hardening, Host Guard, and Legacy S
     assert.equal(healthRes.status, 200);
     const healthData = (await healthRes.json()) as any;
     assert.equal(healthData.status, 'ok');
-    assert.equal(healthData.version, '2.3.0');
+    assert.equal(healthData.version, PKG_VERSION);
     assert.equal(healthData.transport, 'streamable-http');
     assert.equal(healthData.authMode, 'required');
     assert.equal(healthData.legacySseEnabled, true);

@@ -163,7 +163,18 @@ function isCuratedEntity(entity, protectedIds) {
   if (protectedIds.has(entity.id)) return true;
   if (PROTECTED_MANUAL_TYPES.has(entity.type)) return true;
   const name = (entity.name || '').trim();
-  if (entity.auto_generated === 0 && (/\.(?:wgsl|rs|ts|js|py|md|json|toml)$/i.test(name) || /^(?:Shader|Buffer):/i.test(name) || name === 'C++')) {
+  if (
+    entity.auto_generated === 0 &&
+    entity.type !== 'Trait' &&
+    (
+      /\.(?:wgsl|rs|ts|js|py|md|json|toml)$/i.test(name) ||
+      /^(?:Shader|Buffer):/i.test(name) ||
+      name === 'C++' ||
+      name === 'C#' ||
+      name === '.NET' ||
+      /^@[a-z0-9._-]+\/[a-z0-9._-]+$/i.test(name)
+    )
+  ) {
     return true;
   }
   return false;
@@ -174,14 +185,14 @@ function isObviousJunkEntity(entity, protectedIds) {
   if (entity.type === 'Trait') return true;
   const name = (entity.name || '').trim();
   if (!isCleanEntityName(name)) return true;
-  if (/\s/.test(name) && /^[a-z]/.test(name)) return true;
+  if (/\s/.test(name) && /^\p{Ll}/u.test(name.normalize('NFC'))) return true;
   return false;
 }
 
 function isCleanManualPredicate(rel) {
-  const r = (rel || '').trim().toLowerCase();
+  const r = (rel || '').trim().toLowerCase().normalize('NFC');
   if (!r || JUNK_RELATION_VERBS.has(r)) return false;
-  return /^[a-z][a-z0-9_]{1,24}$/.test(r);
+  return /^\p{L}[\p{L}0-9_]{1,24}$/u.test(r);
 }
 
 function filterLegacyTagsBeforeSanitize(rawTags, junkEntityNames, traitEntityNames) {

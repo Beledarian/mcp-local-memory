@@ -14,8 +14,10 @@ required cloud service.
   embeddings (`all-MiniLM-L6-v2` by default, or a multilingual model via
   `EMBEDDING_MODEL`) and FTS5 keyword evidence are merged. FTS remains
   available as the explicit fallback.
-- **Temporal recall:** search natural-language periods such as `last week` or
-  `in 2025`, or pass an explicit ISO `startDate` and `endDate`.
+- **Temporal recall:** search natural-language periods such as `yesterday`,
+  `last week`, or `March 2026` (set `MEMORY_LANGUAGE` for non-English temporal
+  expressions such as `gestern`, `letzte Woche`, or `am 10. März 2026` with
+  `MEMORY_LANGUAGE=de`), or pass an explicit ISO `startDate` and `endDate`.
 - **Adaptive ranking:** relevance, time-decayed importance, tags, and bounded
   recent familiarity work together without rewriting importance on every
   recall.
@@ -82,13 +84,20 @@ npm start
 See the [Codex + WSL2 setup](docs/extended-guide.md#codex--wsl2) when the
 database or server runs inside Linux.
 
-## Remote Server & Docker Deployment (SSE)
+## Remote Server & Docker Deployment (Streamable HTTP)
 
-`mcp-local-memory` supports native **HTTP/SSE transport** for centralized setups across multiple workstations, laptops, Tailnets, or VPS instances:
+`mcp-local-memory` supports native stateless **Streamable HTTP (`POST /mcp`)** for centralized setups across multiple workstations, laptops, Tailnets, or VPS instances:
 
 ```bash
-# Run standalone SSE server on port 8320 with optional Bearer token auth:
-node dist/index.js --transport sse --port 8320 --token "your-secret-token"
+# Recommended: stateless Streamable HTTP (/mcp) with hardened Bearer auth (>= 24 chars);
+# MCP_TRANSPORT=http retires legacy /sse by default (returning 410 Gone):
+MCP_TRANSPORT=http MCP_AUTH_KEY_FILE=/run/secrets/mcp-memory/auth-key \
+  MEMORY_MCP_ALLOWED_HOSTS=localhost:8320,your-server.ts.net:8320 \
+  node dist/index.js --port 8320
+
+# Quick local setup (or use MCP_AUTH_KEY; --http starts the HTTP server with
+# MCP_ENABLE_LEGACY_SSE controlling whether /sse is enabled):
+node dist/index.js --http --port 8320 --token "your-secret-token-at-least-24-chars"
 
 # Or run via Docker Compose:
 docker compose up -d
@@ -100,23 +109,26 @@ Configure your remote MCP client (`mcp_config.json`):
 {
   "mcpServers": {
     "memory": {
-      "url": "https://your-server.ts.net:8320/sse",
+      "url": "https://your-server.ts.net:8320/mcp",
       "headers": {
-        "Authorization": "Bearer your-secret-token"
+        "Authorization": "Bearer your-secret-token-at-least-24-chars"
       }
     }
   }
 }
 ```
 
+For direct non-loopback connections, set `MEMORY_MCP_ALLOWED_HOSTS` (for example `your-server.ts.net:8320`) to allow the incoming `Host` header and avoid HTTP `421` responses, unless a reverse proxy rewrites `Host` to loopback. Deprecated legacy `/sse` remains available when needed via `--transport sse` or `MCP_ENABLE_LEGACY_SSE=true`.
+
 ## Essential configuration
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `MEMORY_DB_PATH` | `~/.memory/memory.db` | SQLite database location. |
-| `MCP_TRANSPORT` | `stdio` | `stdio` (default) or `sse` (remote HTTP/SSE server). |
-| `PORT` / `MCP_PORT` | `8320` | HTTP port when running in SSE mode. |
-| `MCP_AUTH_TOKEN` | unset | Optional Bearer token for remote SSE authentication. |
+| `MCP_TRANSPORT` | `stdio` | `stdio` (default), `http` / `streamable-http` (stateless Streamable HTTP on `POST /mcp`, retiring `/sse` by default), or `sse` (enables deprecated legacy `/sse`). |
+| `PORT` / `MCP_PORT` | `8320` | HTTP port when running the Streamable HTTP or legacy SSE server. |
+| `MCP_AUTH_KEY_FILE` / `MCP_AUTH_KEY` | unset | Hardened Bearer token for HTTP mode (file path recommended, at least 24 characters). Legacy `MCP_AUTH_TOKEN` / `AUTH_TOKEN` remains supported as a fallback. |
+| `MEMORY_LANGUAGE` | `en` | BCP-47 language tag (primary subtag) selecting the active Chrono temporal parser locale and opt-in German recall stopwords (for example `de` or `de-DE`). |
 | `ARCHIVIST_STRATEGY` | `nlp` | `passive`, `nlp`, `llm`, or a comma-separated combination. |
 | `LLM_PROVIDER` | `ollama` | LLM API used by the `llm` archivist, consolidation and cluster labels: `ollama` (Ollama `/api/generate`) or `openai` (any OpenAI-compatible `/v1/chat/completions` server, such as LM Studio, llama.cpp server, vLLM, OpenRouter or OpenAI). |
 | `LLM_URL` | `ollama`: `OLLAMA_URL`, else `http://localhost:11434/api/generate`; `openai`: `http://localhost:1234/v1/chat/completions` | LLM endpoint. For `openai` a base URL ending in `/v1` also works. |
@@ -147,9 +159,11 @@ in the [configuration reference](docs/extended-guide.md#configuration).
 
 - Semantic vector and FTS5 keyword candidates are retrieved independently and
   merged, so an exact term is not hidden by a semantic result.
-- Natural-language dates such as `yesterday`, `last week`, and `in 2025` are
-  recognized in the query. ISO `startDate` and `endDate` filters are also
-  available.
+- Natural-language dates such as `yesterday`, `last week`, and `March 2026`
+  are recognized in the query. Set `MEMORY_LANGUAGE` (for example
+  `MEMORY_LANGUAGE=de` for `gestern`, `letzte Woche`, or `am 10. März 2026`)
+  to switch the active temporal parser locale. Explicit ISO `startDate` and
+  `endDate` filters always work regardless of locale.
 - Weak matches are omitted, near-duplicates are collapsed, and outdated or
   incorrect memories stay hidden unless explicitly requested.
 - Relevant results are ranked using retrieval evidence, query coverage, tags,
@@ -187,8 +201,9 @@ Free-form memories and structured knowledge complement each other:
 - **Graph maintenance** supports renaming, merging, or deleting entities,
   managing aliases, removing exact observations, and deleting individual
   relations. Entity renames update connected relations.
-- **Clustering** groups semantically related memories and entities into topic
-  overviews when embeddings are available.
+- **Clustering** groups semantically related active memories into topic
+  overviews when embeddings are available (set `CLUSTER_INCLUDE_ENTITIES=true`
+  to include entities).
 
 ### Entity matching
 

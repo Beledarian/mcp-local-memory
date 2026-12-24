@@ -1,8 +1,8 @@
 import { Database } from "better-sqlite3";
 import { v4 as uuidv4 } from "uuid";
-import * as chrono from 'chrono-node';
 import { createHash } from "node:crypto";
 import { Archivist } from "../lib/archivist.js";
+import { parseTemporalQuery } from "../lib/temporal.js";
 import {
     MAX_REINFORCED_IMPORTANCE,
     clampImportance,
@@ -296,22 +296,26 @@ export const handleRecall = async (
     // 0. Time Tunnel Parsing (Chrono)
     try {
         if (!startDate && !endDate && query) {
-            const parsed = chrono.parse(query, new Date(), { forwardDate: false });
-            if (parsed.length > 0) {
-                const result = parsed[0];
-                if (result.start) {
-                    startDate = result.start.date();
-                    debugSteps.push(`Time Tunnel: Parsed start date: ${startDate.toISOString()}`);
+            const parsed = parseTemporalQuery(query, new Date());
+            if (parsed) {
+                if (parsed.startDate) {
+                    startDate = parsed.startDate;
+                    debugSteps.push(
+                        `Time Tunnel (${parsed.locale}): Parsed start date: ${startDate.toISOString()}`,
+                    );
                 }
-                if (result.end) {
-                    endDate = result.end.date();
-                    debugSteps.push(`Time Tunnel: Parsed end date: ${endDate.toISOString()}`);
+                if (parsed.endDate) {
+                    endDate = parsed.endDate;
+                    debugSteps.push(
+                        `Time Tunnel (${parsed.locale}): Parsed end date: ${endDate.toISOString()}`,
+                    );
                 }
-                
+
                 if (startDate || endDate) {
-                     semanticQuery = query.replace(result.text, "").trim();
-                     semanticQuery = semanticQuery.replace(/\s+/g, " ").trim();
-                     debugSteps.push(`Time Tunnel: Cleaned query: "${semanticQuery}"`);
+                    semanticQuery = parsed.cleanedQuery;
+                    debugSteps.push(
+                        `Time Tunnel (${parsed.locale}): Cleaned query: "${semanticQuery}"`,
+                    );
                 }
             }
         }
@@ -320,15 +324,21 @@ export const handleRecall = async (
     }
 
     try {
+        const scoringConfig = getRecallScoringConfig();
         const candidateLimit = Math.min(200, Math.max(20, limit * 4));
+        const hasDateFilter = Boolean(startDate || endDate);
         const applyChangelogTtl =
-            changelogTtlDays > 0 && !includeOutdated && !includeChangelogs && !startDate && !endDate;
+            changelogTtlDays > 0 && !includeOutdated && !includeChangelogs && !hasDateFilter;
         const vectorResults: any[] = [];
         const keywordResults: any[] = [];
         let vectorFailure: string | null = null;
         let keywordFailure: string | null = null;
         const relevanceQuery = semanticQuery;
-        const queryTokens = tokenizeRecallQuery(relevanceQuery);
+        const queryTokens = tokenizeRecallQuery(
+            relevanceQuery,
+            scoringConfig.language,
+            { fallbackToRaw: !hasDateFilter },
+        );
 
         // Vector and FTS are independent candidate sources. A vector hit must
         // not suppress an exact keyword match.
@@ -390,8 +400,10 @@ export const handleRecall = async (
                 vectorFailure = err.message;
                 debugSteps.push(`Vector search unavailable: ${vectorFailure}`);
             }
-        } else {
+        } else if (hasDateFilter) {
             debugSteps.push("Skipping vector search for a date-only query.");
+        } else {
+            debugSteps.push("Skipping vector search for an empty query.");
         }
 
         if (queryTokens.length > 0) {
@@ -493,7 +505,6 @@ export const handleRecall = async (
             );
         }
 
-        const scoringConfig = getRecallScoringConfig();
         loadRecallFamiliarity(
             db,
             [...vectorResults, ...keywordResults],
@@ -505,6 +516,8 @@ export const handleRecall = async (
             relevanceQuery,
             limit,
             scoringConfig,
+            new Date(),
+            { fallbackToRaw: !hasDateFilter },
         );
         const usedSearchMethod =
             vectorResults.length > 0 && keywordResults.length > 0
@@ -525,7 +538,8 @@ export const handleRecall = async (
             `tagBoost=${scoringConfig.tagMatchBoost.toFixed(2)}, ` +
             `keywordCoverageBoost=${scoringConfig.keywordCoverageBoost.toFixed(2)}, ` +
             `familiarityMaxBoost=${scoringConfig.familiarityMaxBoost.toFixed(2)}, ` +
-            `familiarityWindowDays=${scoringConfig.familiarityWindowDays.toFixed(0)}`,
+            `familiarityWindowDays=${scoringConfig.familiarityWindowDays.toFixed(0)}, ` +
+            `language=${scoringConfig.language}`,
         );
         debugSteps.push(`Ranked ${results.length} results via ${usedSearchMethod}.`);
         debugSteps.push(

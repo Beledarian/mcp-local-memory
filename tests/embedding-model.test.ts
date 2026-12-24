@@ -9,6 +9,7 @@ import {
   DEFAULT_EMBEDDING_MODEL,
   EMBEDDING_DIMENSIONS,
   EmbeddingDimensionError,
+  LocalEmbedder,
   assertEmbeddingDimensions,
   getEmbeddingConfig,
 } from "../src/lib/embeddings.js";
@@ -314,5 +315,55 @@ test("scripts/reembed.mjs dry-run does not mutate a pre-metadata database", () =
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("LocalEmbedder.init sets env.cacheDir and reads cached config files without network fetches", async () => {
+  const { env } = await import("@huggingface/transformers");
+  const savedCacheDir = env.cacheDir;
+  const savedFetch = env.fetch;
+  const tmpCache = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-mem-hf-cache-"));
+  const uniqueModel = `LocalCacheTestOrg/CachedModel-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const modelDir = path.join(tmpCache, uniqueModel);
+  const fetchedUrls: string[] = [];
+
+  try {
+    fs.mkdirSync(modelDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(modelDir, "config.json"),
+      JSON.stringify({ model_type: "bert", architectures: ["BertModel"] }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(modelDir, "tokenizer_config.json"),
+      JSON.stringify({ tokenizer_class: "BertTokenizer" }),
+      "utf8",
+    );
+
+    env.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      fetchedUrls.push(url);
+      throw new Error(`Blocked network fetch in test: ${url}`);
+    }) as typeof env.fetch;
+
+    const embedder = new LocalEmbedder({ model: uniqueModel, cacheDir: tmpCache });
+    await assert.rejects(() => embedder.init());
+
+    assert.equal(env.cacheDir, tmpCache);
+    assert.ok(fetchedUrls.length > 0, "expected pipeline() to advance past cached config lookups");
+    assert.equal(
+      fetchedUrls.some((url) => url.endsWith("/config.json")),
+      false,
+      `unexpected network fetch for cached config.json: ${fetchedUrls.join(", ")}`,
+    );
+    assert.equal(
+      fetchedUrls.some((url) => url.endsWith("/tokenizer_config.json")),
+      false,
+      `unexpected network fetch for cached tokenizer_config.json: ${fetchedUrls.join(", ")}`,
+    );
+  } finally {
+    env.cacheDir = savedCacheDir;
+    env.fetch = savedFetch;
+    fs.rmSync(tmpCache, { recursive: true, force: true });
   }
 });

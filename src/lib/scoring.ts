@@ -1,3 +1,5 @@
+import { normalizeLanguageTag, resolveMemoryLanguage } from "./temporal.js";
+
 export const MIN_IMPORTANCE = 0;
 export const MAX_IMPORTANCE = 1;
 export const MAX_REINFORCED_IMPORTANCE = 0.95;
@@ -15,6 +17,7 @@ export interface RecallScoringConfig {
   familiarityMaxBoost: number;
   familiarityWindowDays: number;
   familiaritySaturation: number;
+  language: string;
 }
 
 export interface RecallCandidate {
@@ -61,6 +64,7 @@ const DEFAULT_CONFIG: RecallScoringConfig = {
   familiarityMaxBoost: 0.03,
   familiarityWindowDays: 30,
   familiaritySaturation: 5,
+  language: "en",
 };
 
 const clamp = (value: number, min = 0, max = 1): number =>
@@ -174,6 +178,7 @@ export function getRecallScoringConfig(
       1,
       100,
     ),
+    language: resolveMemoryLanguage(env),
   };
 }
 
@@ -221,7 +226,7 @@ export function decayedImportance(
   );
 }
 
-const STOP_WORDS = new Set([
+const EN_STOP_WORDS = new Set([
   "a",
   "an",
   "and",
@@ -252,9 +257,38 @@ const STOP_WORDS = new Set([
   "with",
 ]);
 
-const tokenize = (text: string, removeStopWords: boolean): string[] => {
+// Opt-in 74-word German function-word set (MEMORY_LANGUAGE=de).
+// Intentionally excludes negations/polarity ("nicht", "kein*", "ohne", "gegen"),
+// contentful modifiers ("mehr", "immer", etc.), and high-collision tech terms
+// ("dir", "bin", "man", "hat").
+const DE_STOP_WORDS = new Set([
+  // Articles & demonstratives (17)
+  "der", "die", "das", "dem", "den", "des",
+  "ein", "eine", "einem", "einen", "einer", "eines",
+  "diese", "diesem", "diesen", "dieser", "dieses",
+  // Core pronouns (9)
+  "ich", "du", "er", "sie", "es", "wir", "ihr", "sich", "uns",
+  // Core prepositions & contractions (21)
+  "am", "an", "auf", "aus", "bei", "bis", "durch", "für", "im", "in",
+  "mit", "nach", "über", "um", "unter", "vom", "von", "vor", "zu", "zum", "zur",
+  // Core conjunctions & WH-words (21)
+  "aber", "als", "auch", "dann", "dass", "oder", "so", "und", "weil", "wenn",
+  "wann", "warum", "was", "welche", "welchem", "welchen", "welcher", "welches",
+  "wer", "wie", "wo",
+  // Core auxiliaries (6)
+  "ist", "sind", "war", "wird", "werden", "haben",
+]);
+
+const ALL_CAPS_ASCII_ACRONYM = /^[A-Z]{2,}$/;
+
+const tokenize = (
+  text: string,
+  removeStopWords: boolean,
+  language = "en",
+): string[] => {
+  const isDe = normalizeLanguageTag(language) === "de";
   const rawTokens = text
-    .toLocaleLowerCase()
+    .normalize("NFC")
     .replace(/[^\p{L}\p{N}_-]+/gu, " ")
     .split(/\s+/)
     .map((token) => token.trim());
@@ -262,15 +296,43 @@ const tokenize = (text: string, removeStopWords: boolean): string[] => {
     const parts = token.split(/[_-]+/).filter((part) => part !== token);
     return [token, ...parts];
   });
-  return expanded
-    .filter(
-      (token) =>
-        token.length > 1 && (!removeStopWords || !STOP_WORDS.has(token)),
-    );
+  const tokens: string[] = [];
+  for (const raw of expanded) {
+    const lower = raw.toLocaleLowerCase();
+    if (lower.length <= 1) continue;
+    if (removeStopWords) {
+      if (EN_STOP_WORDS.has(lower)) continue;
+      if (
+        isDe &&
+        !ALL_CAPS_ASCII_ACRONYM.test(raw) &&
+        DE_STOP_WORDS.has(lower)
+      ) {
+        continue;
+      }
+    }
+    tokens.push(lower);
+  }
+  return tokens;
 };
 
-export function tokenizeRecallQuery(query: string): string[] {
-  return [...new Set(tokenize(query, true))];
+export interface TokenizeRecallQueryOptions {
+  fallbackToRaw?: boolean;
+}
+
+export function tokenizeRecallQuery(
+  query: string,
+  language?: string,
+  options?: TokenizeRecallQueryOptions,
+): string[] {
+  const lang =
+    language === undefined
+      ? resolveMemoryLanguage(process.env)
+      : normalizeLanguageTag(language);
+  const filtered = [...new Set(tokenize(query, true, lang))];
+  if (filtered.length === 0 && options?.fallbackToRaw) {
+    return [...new Set(tokenize(query, false, lang))];
+  }
+  return filtered;
 }
 
 function parseTags(tags: string | null | undefined): string[] {
@@ -303,10 +365,11 @@ function keywordCoverage(
 function tagMatchCoverage(
   candidate: RecallCandidate,
   queryTokens: string[],
+  language: string,
 ): number {
   if (queryTokens.length === 0) return 0;
   const tagTokens = new Set(
-    parseTags(candidate.tags).flatMap((tag) => tokenize(tag, true)),
+    parseTags(candidate.tags).flatMap((tag) => tokenize(tag, true, language)),
   );
   const matches = queryTokens.filter((token) => tagTokens.has(token)).length;
   return matches / queryTokens.length;
@@ -329,21 +392,24 @@ function normalizedRankFusion(candidate: RecallCandidate): number {
   );
 }
 
-function contentTokenSet(content: string): Set<string> {
-  return new Set(tokenize(content, true));
+function contentTokenSet(content: string, language: string): Set<string> {
+  return new Set(tokenize(content, true, language));
 }
 
 function isNearDuplicate(
   candidate: RankedRecallCandidate,
   selected: RankedRecallCandidate[],
   threshold: number,
+  language: string,
 ): boolean {
-  const normalized = tokenize(candidate.content, false).join(" ");
-  const candidateSet = contentTokenSet(candidate.content);
+  const normalized = tokenize(candidate.content, false, language).join(" ");
+  const candidateSet = contentTokenSet(candidate.content, language);
 
   return selected.some((existing) => {
-    if (normalized === tokenize(existing.content, false).join(" ")) return true;
-    const existingSet = contentTokenSet(existing.content);
+    if (normalized === tokenize(existing.content, false, language).join(" ")) {
+      return true;
+    }
+    const existingSet = contentTokenSet(existing.content, language);
     if (candidateSet.size < 5 || existingSet.size < 5) return false;
 
     let intersection = 0;
@@ -362,6 +428,7 @@ export function rankRecallCandidates(
   limit: number,
   config = getRecallScoringConfig(),
   now = new Date(),
+  options: TokenizeRecallQueryOptions = {},
 ): RankedRecallCandidate[] {
   const candidates = new Map<string, RecallCandidate>();
 
@@ -379,7 +446,7 @@ export function rankRecallCandidates(
     });
   });
 
-  const queryTokens = tokenizeRecallQuery(query);
+  const queryTokens = tokenizeRecallQuery(query, config.language, options);
   const hasSearchTerms = queryTokens.length > 0;
 
   const ranked = [...candidates.values()]
@@ -402,7 +469,8 @@ export function rankRecallCandidates(
       // A generic one-token tag should not receive the full boost for a
       // multi-term query. Exact single-tag queries still receive all of it.
       const tagBoost =
-        tagMatchCoverage(candidate, queryTokens) * config.tagMatchBoost;
+        tagMatchCoverage(candidate, queryTokens, config.language) *
+        config.tagMatchBoost;
       // Boost only the unused headroom. This preserves score distinctions
       // instead of making many good candidates clamp to exactly 1.
       const boundedBoost = clamp(
@@ -483,6 +551,7 @@ export function rankRecallCandidates(
         candidate,
         selected,
         config.deduplicationThreshold,
+        config.language,
       )
     ) {
       selected.push(candidate);

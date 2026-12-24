@@ -311,7 +311,7 @@ export class NlpArchivist implements Archivist {
 
   async process(text: string, memoryId?: string): Promise<void> {
     // Pre-strip markdown code blocks, URLs, and file paths so compromise never turns paths/code into entities.
-    const cleanText = stripMarkdownAndPaths(text);
+    const cleanText = stripMarkdownAndPaths(text).normalize('NFC');
     const doc = nlp(cleanText);
     
     // --- Extraction Logic ---
@@ -321,18 +321,19 @@ export class NlpArchivist implements Archivist {
     const places = doc.places().out('array');
     const orgs = doc.organizations().out('array');
     
-    // 2. Acronyms (uppercase tech terms like WGSL, SQL, GPU)
+    // 2. Acronyms (uppercase tech terms like WGSL, SQL, GPU, ÖPNV)
     const acronyms = doc.terms().filter((t: any) => {
         const tText = typeof t.text === 'function' ? t.text() : (t.text || '');
         const cleaned = sanitizeExtractedEntity(tText);
-        return cleaned !== null && cleaned.length > 1 && cleaned.length <= 8 && cleaned === cleaned.toUpperCase() && /^[A-Z][A-Z0-9]+$/.test(cleaned);
+        return cleaned !== null && cleaned.length > 1 && cleaned.length <= 8 && cleaned === cleaned.toUpperCase() && /^\p{Lu}[\p{Lu}0-9]+$/u.test(cleaned);
     }).out('array');
     
     // Robust Project Detection (preserves original surface span; no broken lowercase fallback)
     const projects: string[] = [];
-    const textStr = typeof doc.text === 'function' ? doc.text() : doc.text || '';
-    if (typeof textStr === 'string') {
-        const matches = textStr.matchAll(/\b(?:Project|Operation|Initiative)\s+([A-Z][A-Za-z0-9_-]*)/g);
+    const rawTextStr = typeof doc.text === 'function' ? doc.text() : doc.text || '';
+    const textStr = typeof rawTextStr === 'string' ? rawTextStr.normalize('NFC') : '';
+    if (textStr) {
+        const matches = textStr.matchAll(/(?<![\p{L}\p{N}_])(?:Project|Operation|Initiative)\s+(\p{Lu}[\p{L}0-9_-]*)/gu);
         for (const m of matches) {
             if (m[0]) projects.push(m[0].replace(/\s+/g, ' ').trim());
         }
@@ -344,8 +345,8 @@ export class NlpArchivist implements Archivist {
         .terms().out('array')
         .map((n: string) => sanitizeExtractedEntity(n))
         .filter((n: string | null): n is string => n !== null)
-        .filter((n: string) => /^[A-Z](?:[a-zA-Z0-9'\u2019-]*[a-zA-Z0-9]|[+#]{1,2})$/.test(n))
-        .filter((n: string) => (n.length > 2 || /[+#]$/.test(n)) && !['The', 'This', 'That'].includes(n));
+        .filter((n: string) => /^\p{Lu}(?:[\p{L}0-9'\u2019-]*[\p{L}0-9]|[+#]{1,2})$/u.test(n))
+        .filter((n: string) => (n.length > 2 || /[+#]$/.test(n)) && !['The', 'This', 'That', 'Der', 'Die', 'Das', 'Ein', 'Eine'].includes(n));
 
     // 4. Complex Concepts (Opt-in only as of v2.3.0; default false to prevent phrase bloat)
     const complexConcepts: string[] = [];
@@ -357,7 +358,7 @@ export class NlpArchivist implements Archivist {
             if (typeof mText === 'string') {
                 const terms = mText.split(' ');
                 const head = terms[terms.length - 1].replace(/[.,!?]$/, "");
-                if (/^[A-Z][a-zA-Z0-9-]*$/.test(head) && !head.endsWith('-') && terms.length > 1) {
+                if (/^\p{Lu}[\p{L}0-9-]*$/u.test(head.normalize('NFC')) && !head.endsWith('-') && terms.length > 1) {
                     complexConcepts.push(mText.replace(/[.,!?]$/, ""));
                 }
             }
@@ -367,7 +368,7 @@ export class NlpArchivist implements Archivist {
             if (typeof mText === 'string') {
                 const terms = mText.split(' ');
                 const head = terms[terms.length - 1].replace(/[.,!?]$/, "");
-                if (/^[A-Z][a-zA-Z0-9-]*$/.test(head) && !head.endsWith('-') && terms.length > 1) {
+                if (/^\p{Lu}[\p{L}0-9-]*$/u.test(head.normalize('NFC')) && !head.endsWith('-') && terms.length > 1) {
                     complexConcepts.push(mText.replace(/[.,!?]$/, ""));
                 }
             }
@@ -377,7 +378,7 @@ export class NlpArchivist implements Archivist {
             if (typeof mText === 'string') {
                 const terms = mText.split(' ');
                 const head = terms[terms.length - 1].replace(/[.,!?]$/, "");
-                if (/^[A-Z][a-zA-Z0-9-]*$/.test(head) && !head.endsWith('-') && terms.length > 1) {
+                if (/^\p{Lu}[\p{L}0-9-]*$/u.test(head.normalize('NFC')) && !head.endsWith('-') && terms.length > 1) {
                     complexConcepts.push(mText.replace(/[.,!?]$/, ""));
                 }
             }
@@ -393,10 +394,10 @@ export class NlpArchivist implements Archivist {
             .filter((adj: string) => adj.length > 3)
         : [];
 
-    // 6. Hyphenated Compounds Reconstruction (supports UTF-8, API-v2, End-to-end)
+    // 6. Hyphenated Compounds Reconstruction (supports UTF-8, API-v2, End-to-end, Baden-Württemberg)
     const hyphenatedCompounds: Array<{name: string, type: string}> = [];
-    if (typeof textStr === 'string') {
-        const compoundMatches = textStr.matchAll(/\b[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+\b/g);
+    if (textStr) {
+        const compoundMatches = textStr.matchAll(/(?<![\p{L}\p{N}_])\p{Lu}[\p{L}0-9]*(?:-[\p{L}0-9]+)+(?![\p{L}\p{N}_])/gu);
         for (const match of compoundMatches) {
             hyphenatedCompounds.push({ name: match[0], type: 'Concept' });
         }
@@ -435,7 +436,7 @@ export class NlpArchivist implements Archivist {
     const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const isWholeWordSubspan = (shorter: string, longer: string): boolean => {
         if (shorter.length >= longer.length) return false;
-        const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(shorter)}(?![A-Za-z0-9_])`, 'i');
+        const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(shorter)}(?![\\p{L}\\p{N}_])`, 'iu');
         return re.test(longer);
     };
 
@@ -449,11 +450,11 @@ export class NlpArchivist implements Archivist {
             return false;
         }
         if (hyphenatedSpans.some((longer) => isWholeWordSubspan(candidate.name, longer.name))) {
-            const candRe = new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(candidate.name)}(?![A-Za-z0-9_])`, 'gi');
+            const candRe = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(candidate.name)}(?![\\p{L}\\p{N}_])`, 'giu');
             const longerSpans: Array<{ start: number; end: number }> = [];
             for (const l of hyphenatedSpans) {
                 if (!isWholeWordSubspan(candidate.name, l.name)) continue;
-                const lRe = new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(l.name)}(?![A-Za-z0-9_])`, 'gi');
+                const lRe = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(l.name)}(?![\\p{L}\\p{N}_])`, 'giu');
                 let lm: RegExpExecArray | null;
                 while ((lm = lRe.exec(cleanText)) !== null) {
                     longerSpans.push({ start: lm.index, end: lm.index + lm[0].length });
@@ -496,7 +497,7 @@ export class NlpArchivist implements Archivist {
         haystack: string,
         needle: string,
     ): Array<{ start: number; end: number }> => {
-        const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(needle)}(?![A-Za-z0-9_])`, 'g');
+        const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(needle)}(?![\\p{L}\\p{N}_])`, 'gu');
         const spans: Array<{ start: number; end: number }> = [];
         let m: RegExpExecArray | null;
         while ((m = re.exec(haystack)) !== null) {
@@ -508,7 +509,7 @@ export class NlpArchivist implements Archivist {
     const MULTI_CLAUSE_RE = /\b(?:whereas|although|while|unless|however|but)\b/i;
 
     (sentences as any[]).forEach((s: any) => {
-        const sentText: string = s.text || '';
+        const sentText: string = (s.text || '').normalize('NFC');
 
         // Single-clause gate: reject semicolons and contrasting/subordinating clause splitters
         if (sentText.includes(';') || MULTI_CLAUSE_RE.test(sentText)) return;

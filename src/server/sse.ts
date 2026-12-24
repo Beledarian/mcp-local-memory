@@ -18,9 +18,9 @@ import {
 const require = createRequire(import.meta.url);
 const PKG_VERSION: string = (() => {
   try {
-    return require('../../package.json').version || '2.3.0';
+    return require('../../package.json').version || '2.4.0';
   } catch {
-    return '2.3.0';
+    return '2.4.0';
   }
 })();
 
