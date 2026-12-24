@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-24
+
 ### Added
 
 - Switchable LLM for the `llm` archivist, consolidation and cluster labels.
@@ -274,7 +276,8 @@ All notable changes to this project are documented here. The format is based on
   `--apply --backup <new-path>` arguments.
 - WSL users should place scoring variables inside the Linux command environment;
   Windows-side MCP environment entries may not reach the Linux process.
-[Unreleased]: https://github.com/Beledarian/mcp-local-memory/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/Beledarian/mcp-local-memory/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/Beledarian/mcp-local-memory/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/Beledarian/mcp-local-memory/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/Beledarian/mcp-local-memory/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/Beledarian/mcp-local-memory/compare/v2.1.0...v2.1.1
