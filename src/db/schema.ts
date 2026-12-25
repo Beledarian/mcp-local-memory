@@ -170,8 +170,8 @@ export function initSchema(db: Database) {
   }
 
   // Create vector table (Memory Embeddings)
-  // Note: dimension is fixed to 384 (EMBEDDING_DIMENSIONS); EMBEDDING_MODEL must match it.
-  // embedding_metadata records which model produced the stored vectors.
+  // Note: dimension is fixed to 384 (EMBEDDING_DIMENSIONS); EMBEDDING_PROVIDER / EMBEDDING_MODEL must match it.
+  // embedding_metadata records which provider and model produced the stored vectors.
   ensureEmbeddingMetadataTable(db);
   try {
     db.exec(`

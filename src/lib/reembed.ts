@@ -1,6 +1,10 @@
 import type { Database } from 'better-sqlite3';
 import { assertEmbeddingDimensions } from './embeddings.js';
-import { getStoredEmbeddingModel, recordEmbeddingModel } from './embedding_metadata.js';
+import {
+  getStoredEmbeddingModel,
+  getStoredEmbeddingProvider,
+  recordEmbeddingInfo,
+} from './embedding_metadata.js';
 
 // Recomputes every memory and entity vector with a new embedding model.
 // All vectors are computed before the database is touched, then swapped in a
@@ -14,7 +18,9 @@ interface Snapshot {
 }
 
 export interface ReembedPlan {
+  storedProvider: string | undefined;
   storedModel: string | undefined;
+  targetProvider: string;
   targetModel: string;
   memories: number;
   entities: number;
@@ -34,10 +40,18 @@ const takeSnapshot = (db: Database): Snapshot => ({
   entities: snapshotOf(db, 'entities'),
 });
 
-export const planReembed = (db: Database, targetModel: string): ReembedPlan => {
+export const planReembed = (
+  db: Database,
+  targetModel: string,
+  targetProvider = 'transformers',
+): ReembedPlan => {
   const snapshot = takeSnapshot(db);
+  const storedModel = getStoredEmbeddingModel(db);
+  const storedProvider = getStoredEmbeddingProvider(db) ?? (storedModel ? 'transformers' : undefined);
   return {
-    storedModel: getStoredEmbeddingModel(db),
+    storedProvider,
+    storedModel,
+    targetProvider,
     targetModel,
     memories: snapshot.memories.count,
     entities: snapshot.entities.count,
@@ -46,13 +60,22 @@ export const planReembed = (db: Database, targetModel: string): ReembedPlan => {
 
 const toBlob = (vector: ArrayLike<number>) => Buffer.from(new Float32Array(vector).buffer);
 
+const assertFiniteVector = (model: string, vector: ArrayLike<number>) => {
+  for (let i = 0; i < vector.length; i++) {
+    if (typeof vector[i] !== 'number' || !Number.isFinite(vector[i])) {
+      throw new Error(`Embedding model "${model}" produced a non-finite value at index ${i}.`);
+    }
+  }
+};
+
 export const reembedDatabase = async (
   db: Database,
   targetModel: string,
   embed: EmbedFn,
   onProgress?: (done: number, total: number) => void,
+  targetProvider = 'transformers',
 ): Promise<ReembedResult> => {
-  const plan = planReembed(db, targetModel);
+  const plan = planReembed(db, targetModel, targetProvider);
   const before = takeSnapshot(db);
   const beforeDataVersion = db.pragma('data_version', { simple: true });
 
@@ -67,6 +90,7 @@ export const reembedDatabase = async (
   const embedChecked = async (text: string) => {
     const vector = await embed(text);
     assertEmbeddingDimensions(targetModel, vector);
+    assertFiniteVector(targetModel, vector);
     onProgress?.(++done, total);
     return toBlob(vector);
   };
@@ -75,6 +99,7 @@ export const reembedDatabase = async (
     // Validate the target model's output size even when no rows need re-embedding.
     const probe = await embed('dimension check');
     assertEmbeddingDimensions(targetModel, probe);
+    assertFiniteVector(targetModel, probe);
   }
 
   const memoryVectors: [number, Buffer][] = [];
@@ -102,7 +127,7 @@ export const reembedDatabase = async (
     const insertEntity = db.prepare('INSERT INTO vec_entities (rowid, embedding) VALUES (?, ?)');
     for (const [rowid, blob] of entityVectors) insertEntity.run(BigInt(rowid), blob);
 
-    recordEmbeddingModel(db, targetModel);
+    recordEmbeddingInfo(db, targetModel, targetProvider);
   });
   swap.immediate();
 

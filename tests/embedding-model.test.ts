@@ -7,6 +7,7 @@ import test from "node:test";
 import Database from "better-sqlite3";
 import {
   DEFAULT_EMBEDDING_MODEL,
+  DEFAULT_EMBEDDING_TIMEOUT_MS,
   EMBEDDING_DIMENSIONS,
   EmbeddingDimensionError,
   LocalEmbedder,
@@ -55,15 +56,23 @@ const seed = (db: ReturnType<typeof createTestDb>) => {
 };
 
 test("embedding config defaults to the built-in model and reads env overrides", () => {
-  withEnv({ EMBEDDING_MODEL: undefined, EMBEDDING_DTYPE: undefined, EMBEDDING_CACHE_DIR: undefined }, () => {
+  withEnv({ EMBEDDING_PROVIDER: undefined, EMBEDDING_MODEL: undefined, EMBEDDING_DTYPE: undefined, EMBEDDING_CACHE_DIR: undefined, EMBEDDING_TIMEOUT_MS: undefined }, () => {
     assert.deepEqual(getEmbeddingConfig(), {
+      provider: "transformers",
       model: DEFAULT_EMBEDDING_MODEL,
+      timeoutMs: DEFAULT_EMBEDDING_TIMEOUT_MS,
       dtype: undefined,
       cacheDir: undefined,
     });
   });
   withEnv({ EMBEDDING_MODEL: ` ${MULTILINGUAL} `, EMBEDDING_DTYPE: "q8", EMBEDDING_CACHE_DIR: "/data/models" }, () => {
-    assert.deepEqual(getEmbeddingConfig(), { model: MULTILINGUAL, dtype: "q8", cacheDir: "/data/models" });
+    assert.deepEqual(getEmbeddingConfig(), {
+      provider: "transformers",
+      model: MULTILINGUAL,
+      timeoutMs: DEFAULT_EMBEDDING_TIMEOUT_MS,
+      dtype: "q8",
+      cacheDir: "/data/models",
+    });
   });
   withEnv({ EMBEDDING_MODEL: "  " }, () => {
     assert.equal(getEmbeddingConfig().model, DEFAULT_EMBEDDING_MODEL);
@@ -84,7 +93,11 @@ test("a model with the wrong vector size is rejected with an actionable error", 
 test("a new database records the configured model", () => {
   const db = createTestDb();
   try {
-    assert.deepEqual(checkEmbeddingModel(db, MULTILINGUAL), { status: "match", storedModel: MULTILINGUAL });
+    assert.deepEqual(checkEmbeddingModel(db, MULTILINGUAL), {
+      status: "match",
+      storedProvider: "transformers",
+      storedModel: MULTILINGUAL,
+    });
     assert.equal(getStoredEmbeddingModel(db), MULTILINGUAL);
   } finally {
     db.close();
@@ -97,7 +110,9 @@ test("existing vectors without a record are attributed to the former default mod
     seed(db);
     assert.deepEqual(checkEmbeddingModel(db, MULTILINGUAL), {
       status: "mismatch",
+      storedProvider: "transformers",
       storedModel: DEFAULT_EMBEDDING_MODEL,
+      configuredProvider: "transformers",
       configuredModel: MULTILINGUAL,
     });
     // The record is not overwritten by the configured model on mismatch.
@@ -114,7 +129,9 @@ test("reembed replaces every vector, fills missing ones and records the model", 
     seed(db);
     recordEmbeddingModel(db, DEFAULT_EMBEDDING_MODEL);
     assert.deepEqual(planReembed(db, MULTILINGUAL), {
+      storedProvider: "transformers",
       storedModel: DEFAULT_EMBEDDING_MODEL,
+      targetProvider: "transformers",
       targetModel: MULTILINGUAL,
       memories: 2,
       entities: 1,
@@ -194,7 +211,9 @@ test("getStoredEmbeddingModel works on a read-only database without embedding_me
     try {
       assert.equal(getStoredEmbeddingModel(ro), undefined);
       assert.deepEqual(planReembed(ro, MULTILINGUAL), {
+        storedProvider: undefined,
         storedModel: undefined,
+        targetProvider: "transformers",
         targetModel: MULTILINGUAL,
         memories: 0,
         entities: 0,
@@ -221,7 +240,9 @@ test("checkEmbeddingModel falls back to vec0 shadow tables when sqlite-vec is un
     try {
       assert.deepEqual(checkEmbeddingModel(withoutVec, MULTILINGUAL), {
         status: "mismatch",
+        storedProvider: "transformers",
         storedModel: DEFAULT_EMBEDDING_MODEL,
+        configuredProvider: "transformers",
         configuredModel: MULTILINGUAL,
       });
       assert.equal(getStoredEmbeddingModel(withoutVec), DEFAULT_EMBEDDING_MODEL);

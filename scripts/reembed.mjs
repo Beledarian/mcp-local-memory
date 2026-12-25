@@ -15,20 +15,28 @@ const distUrl = (...segments) => pathToFileURL(path.join(distDir, ...segments)).
 
 function usage() {
   return (
-    "Usage: npm run reembed -- --db <memory.db> [--model <hf-model-id>] " +
-    "[--apply --backup <backup.db>]\n" +
-    "The target model defaults to EMBEDDING_MODEL (or the built-in default); " +
-    "EMBEDDING_DTYPE and EMBEDDING_CACHE_DIR are honored. Stop the MCP server first."
+    "Usage: npm run reembed -- --db <memory.db> [--provider <transformers|ollama|openai>] " +
+    "[--model <model-id>] [--apply --backup <backup.db>]\n" +
+    "Defaults come from EMBEDDING_PROVIDER (transformers), EMBEDDING_MODEL, EMBEDDING_URL, " +
+    "EMBEDDING_API_KEY, EMBEDDING_TIMEOUT_MS, EMBEDDING_DTYPE, and EMBEDDING_CACHE_DIR. " +
+    "Stop the MCP server first."
   );
 }
 
 function parseArgs(argv) {
-  const options = { apply: false, backup: undefined, db: undefined, model: undefined };
+  const options = {
+    apply: false,
+    backup: undefined,
+    db: undefined,
+    provider: undefined,
+    model: undefined,
+  };
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     if (arg === "--apply") options.apply = true;
     else if (arg === "--db") options.db = argv[++index];
     else if (arg === "--backup") options.backup = argv[++index];
+    else if (arg === "--provider") options.provider = argv[++index];
     else if (arg === "--model") options.model = argv[++index];
     else if (arg === "--help" || arg === "-h") {
       console.log(usage());
@@ -63,21 +71,32 @@ async function main() {
   const dbPath = path.resolve(options.db);
   if (!fs.existsSync(dbPath)) throw new Error(`Database not found: ${dbPath}`);
 
-  const { LocalEmbedder, getEmbeddingConfig } = await import(distUrl("lib", "embeddings.js"));
+  const { createEmbedder, getEmbeddingConfig } = await import(distUrl("lib", "embeddings.js"));
+  const { describeEndpoint } = await import(distUrl("lib", "llm.js"));
   const { planReembed, reembedDatabase } = await import(distUrl("lib", "reembed.js"));
 
-  const config = { ...getEmbeddingConfig(), ...(options.model ? { model: options.model } : {}) };
+  const env = {
+    ...process.env,
+    ...(options.provider ? { EMBEDDING_PROVIDER: options.provider } : {}),
+    ...(options.model ? { EMBEDDING_MODEL: options.model } : {}),
+  };
+  const config = getEmbeddingConfig(env);
+  const isUpToDate = (plan) =>
+    plan.storedModel === config.model &&
+    (plan.storedProvider ?? "transformers") === config.provider;
+  const endpointField = config.url ? { endpoint: describeEndpoint(config.url) } : {};
 
   if (!options.apply) {
     // Keep dry-run strictly read-only so no schema migrations or sidecar files are created.
     const db = new Database(dbPath, { readonly: true, fileMustExist: true });
     try {
-      const plan = planReembed(db, config.model);
+      const plan = planReembed(db, config.model, config.provider);
       console.log(JSON.stringify({
         mode: "dry-run",
         database: dbPath,
+        ...endpointField,
         ...plan,
-        upToDate: plan.storedModel === config.model,
+        upToDate: isUpToDate(plan),
       }, null, 2));
       return;
     } finally {
@@ -105,12 +124,13 @@ async function main() {
       );
     }
 
-    const plan = planReembed(db, config.model);
+    const plan = planReembed(db, config.model, config.provider);
     const preview = {
       mode: "apply",
       database: dbPath,
+      ...endpointField,
       ...plan,
-      upToDate: plan.storedModel === config.model,
+      upToDate: isUpToDate(plan),
     };
 
     // Back up and verify the database before running any schema migrations.
@@ -120,14 +140,20 @@ async function main() {
 
     initSchema(db); // additive migrations, same as a server start
 
-    const embedder = new LocalEmbedder(config);
+    const embedder = createEmbedder(config);
     let lastReport = 0;
-    const result = await reembedDatabase(db, config.model, (text) => embedder.embed(text), (done, total) => {
-      if (done === total || Date.now() - lastReport > 2000) {
-        lastReport = Date.now();
-        console.error(`[reembed] ${done}/${total}`);
-      }
-    });
+    const result = await reembedDatabase(
+      db,
+      config.model,
+      (text) => embedder.embed(text),
+      (done, total) => {
+        if (done === total || Date.now() - lastReport > 2000) {
+          lastReport = Date.now();
+          console.error(`[reembed] ${done}/${total}`);
+        }
+      },
+      config.provider,
+    );
 
     console.log(JSON.stringify({
       ...preview,

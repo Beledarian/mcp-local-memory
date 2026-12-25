@@ -34,7 +34,14 @@ import {
   sanitizeTag,
   sanitizeTags,
 } from '../dist/lib/tag_normalizer.js';
-import { LocalEmbedder } from '../dist/lib/embeddings.js';
+import { DEFAULT_EMBEDDING_MODEL, createEmbedder, getEmbeddingConfig } from '../dist/lib/embeddings.js';
+import {
+  countStoredVectors,
+  embeddingMismatchWarning,
+  getStoredEmbeddingModel,
+  getStoredEmbeddingProvider,
+  recordEmbeddingInfo,
+} from '../dist/lib/embedding_metadata.js';
 
 const SENSITIVE_PATTERNS = [
   { cat: 'credentials', re: /\b(?:password|passwd|secret|api[_-]?key|bearer|auth[_-]?key|oauth|private[_-]?key|ssh-ed25519|ssh-rsa|token|sk-[a-z0-9]{12,}|ghp_[a-z0-9]{20,})\b/i },
@@ -593,7 +600,49 @@ async function main() {
     console.log('=== HYGIENE SUMMARY ===');
     console.log(JSON.stringify(summary, null, 2));
 
+    const resolveStoredEmbeddingStatus = (embedCfg) => {
+      const storedModel = getStoredEmbeddingModel(db);
+      const storedProvider = getStoredEmbeddingProvider(db);
+      if (storedModel) {
+        return {
+          hasRecord: true,
+          storedModel,
+          storedProvider: storedProvider ?? 'transformers',
+          mismatch:
+            storedModel !== embedCfg.model ||
+            (storedProvider ?? 'transformers') !== embedCfg.provider,
+        };
+      }
+      const existingVectors = countStoredVectors(db);
+      if (existingVectors > 0) {
+        return {
+          hasRecord: false,
+          storedModel: DEFAULT_EMBEDDING_MODEL,
+          storedProvider: 'transformers',
+          mismatch:
+            embedCfg.model !== DEFAULT_EMBEDDING_MODEL ||
+            embedCfg.provider !== 'transformers',
+        };
+      }
+      return {
+        hasRecord: false,
+        storedModel: undefined,
+        storedProvider: undefined,
+        mismatch: false,
+      };
+    };
+
     if (opts.dryRun) {
+      if (!opts.skipVecBackfill && missingVecRows.length > 0) {
+        const embedCfg = getEmbeddingConfig();
+        const status = resolveStoredEmbeddingStatus(embedCfg);
+        if (status.mismatch) {
+          console.log(
+            `\n[dry-run] WARNING: stored embedding metadata is "${status.storedProvider}:${status.storedModel}" ` +
+            `but active config is "${embedCfg.provider}:${embedCfg.model}". Apply will abort before vector backfill.`,
+          );
+        }
+      }
       console.log('\n=== SAMPLE TAG DIFFS (12 rows) ===');
       const samples = memoryUpdates
         .filter((u) => JSON.stringify(u.oldTags) !== JSON.stringify(u.newTags))
@@ -606,12 +655,36 @@ async function main() {
       return;
     }
 
-    // Precompute embeddings for missing vec_items BEFORE entering EXCLUSIVE transaction
+    // Precompute embeddings for missing vec_items BEFORE entering EXCLUSIVE transaction.
+    // Check compatibility read-only first and defer stamping embedding_metadata
+    // until applyTx commits so a failed remote call never mutates metadata.
     const backfilledEmbeddings = [];
+    let pendingEmbeddingMeta = null;
     if (!opts.skipVecBackfill && missingVecRows.length > 0) {
-      console.log(`[apply] Computing embeddings for ${missingVecRows.length} missing vec_items rows...`);
-      const embedder = new LocalEmbedder();
-      await embedder.init();
+      const embedCfg = getEmbeddingConfig();
+      const status = resolveStoredEmbeddingStatus(embedCfg);
+      if (status.mismatch) {
+        throw new Error(
+          embeddingMismatchWarning(
+            {
+              status: 'mismatch',
+              storedProvider: status.storedProvider,
+              storedModel: status.storedModel,
+              configuredProvider: embedCfg.provider,
+              configuredModel: embedCfg.model,
+            },
+            opts.db,
+          ),
+        );
+      }
+      if (!status.hasRecord) {
+        pendingEmbeddingMeta = { model: embedCfg.model, provider: embedCfg.provider };
+      }
+      console.log(
+        `[apply] Computing embeddings for ${missingVecRows.length} missing vec_items rows ` +
+        `(${embedCfg.provider}:${embedCfg.model})...`,
+      );
+      const embedder = createEmbedder(embedCfg);
       for (const r of missingVecRows) {
         const vec = await embedder.embed(r.content);
         backfilledEmbeddings.push({
@@ -636,6 +709,9 @@ async function main() {
         );
         for (const b of backfilledEmbeddings) {
           insVec.run(b.buf, b.id);
+        }
+        if (pendingEmbeddingMeta) {
+          recordEmbeddingInfo(db, pendingEmbeddingMeta.model, pendingEmbeddingMeta.provider);
         }
       }
 

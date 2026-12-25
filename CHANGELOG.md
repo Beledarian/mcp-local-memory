@@ -6,6 +6,27 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Configurable `EMBEDDING_PROVIDER` (`transformers` default, `ollama` via
+  `/api/embed`, or `openai` via `/v1/embeddings`) with `EMBEDDING_URL`,
+  `EMBEDDING_API_KEY`, and `EMBEDDING_TIMEOUT_MS` for air-gapped and corporate
+  environments without Hugging Face access. URLs and API keys stay isolated from
+  `OLLAMA_URL`, `LLM_URL`, and `LLM_API_KEY`.
+- Provider-aware `embedding_metadata` (`provider` + `model`, with legacy
+  records defaulting to `transformers`) and `--provider` support in
+  `npm run reembed`.
+
+### Changed
+
+- Remote embedding vectors are validated for 384 finite dimensions, zero
+  vectors are rejected loudly (preventing `sqlite-vec` `NULL` cosine sort
+  starvation), and vectors are L2-normalized with overflow-safe max-abs scaling.
+- `scripts/retag-memories.mjs` uses `createEmbedder()` without calling `.init()`
+  and fails closed on embedding provider/model mismatch before backfilling
+  missing vectors.
+- `reembedDatabase()` validates vector finiteness in addition to dimension size.
+
 ## [2.4.0] - 2026-12-24
 
 ### Added

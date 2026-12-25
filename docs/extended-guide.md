@@ -194,8 +194,12 @@ Control the server behavior via environment variables:
 | `ENTITY_FUZZY_MATCH` | `1`, `0` | `1` | Enables restricted fuzzy typo matching for automatically extracted entity names (`0` disables it). |
 | `CLUSTER_INCLUDE_ENTITIES` | `true`, `false` | `false` | Include entities alongside active memories in `cluster_memories` (`false` clusters active memories only). |
 | `CONTEXT_TODO_LIMIT` | Integer | `5` | Max pending todos shown in `memory://current-context`. |
-| `EMBEDDING_MODEL` | Hugging Face model id | `Xenova/all-MiniLM-L6-v2` | Local `transformers.js` feature-extraction model. Must produce 384-dimensional vectors. See [Changing the embedding model](#changing-the-embedding-model). |
-| `EMBEDDING_DTYPE` | `fp32`, `fp16`, `q8`, `q4`, ... | model default | Optional `transformers.js` weight precision for `EMBEDDING_MODEL`. |
+| `EMBEDDING_PROVIDER` | `transformers`, `ollama`, `openai` | `transformers` | Embedding backend. `transformers` runs locally via ONNX; `ollama` posts to `/api/embed`; `openai` posts to any OpenAI-compatible `/v1/embeddings` server. Unknown values fail loudly at startup instead of falling back to Hugging Face. |
+| `EMBEDDING_URL` | URL string | `ollama`: `http://localhost:11434/api/embed`; `openai`: `http://localhost:1234/v1/embeddings` | Endpoint for remote embedding providers (`http://` or `https://` only; query strings preserved). For `ollama`, pass a base URL without `/v1` or the full `/api/embed` URL. For `openai`, a base URL ending in `/v1` is completed to `/v1/embeddings`. Does not inherit `OLLAMA_URL` or `LLM_URL`. |
+| `EMBEDDING_MODEL` | Model name | `transformers`: `Xenova/all-MiniLM-L6-v2`; `ollama`/`openai`: `all-minilm` | Feature-extraction model name. Must natively produce 384-dimensional vectors (`dimensions` is not sent for `openai`). See [Changing the embedding model](#changing-the-embedding-model). |
+| `EMBEDDING_API_KEY` | String | unset | Sent as `Authorization: Bearer <key>` only when set for remote embedding providers. Never logged, and does not inherit `LLM_API_KEY`. |
+| `EMBEDDING_TIMEOUT_MS` | Integer `1..2147483647` (ms) | `15000` | Per-request timeout for remote embedding providers. Invalid or out-of-range values fall back to `15000`. |
+| `EMBEDDING_DTYPE` | `fp32`, `fp16`, `q8`, `q4`, ... | model default | Optional `transformers.js` weight precision for `EMBEDDING_PROVIDER=transformers`. |
 | `EMBEDDING_CACHE_DIR` | Path to directory | `transformers.js` default (`/data/models` in Docker) | Where downloaded models (config, tokenizer, and ONNX weights) are cached; preconfigured to `/data/models` in `Dockerfile` and `docker-compose.yml`. |
 | `EMBEDDING_CONCURRENCY` | Integer | `5` | Max concurrent embedding operations for `remember_facts`. Higher values = faster batch processing but more CPU/memory usage. |
 | `EXTENSIONS_PATH` | Path to directory | (none) | Optional path to load custom tool extensions from external directory. Allows adding private/experimental tools without modifying the codebase. |
@@ -226,13 +230,17 @@ To enable AI-powered entity extraction, importance scoring, and auto-labeling,
 run [Ollama](https://ollama.com/) locally, or point `LLM_PROVIDER=openai` and
 `LLM_URL` at any OpenAI-compatible server (for example LM Studio).
 
-The first semantic-search use may download the local
-embedding model (`all-MiniLM-L6-v2` unless `EMBEDDING_MODEL` is set) if it is not already cached. Memory text and embeddings
-remain in the configured SQLite database. If `LLM_URL` (or `OLLAMA_URL`)
-points at a remote host or a cloud service such as OpenAI or OpenRouter, the
-text of every memory processed by the `llm` strategy, consolidation, or cluster
-labeling is sent to that host and leaves your machine. `LLM_API_KEY` is sent
-with each request when set.
+The first semantic-search use with the default `transformers` provider may
+download the local embedding model (`all-MiniLM-L6-v2` unless `EMBEDDING_MODEL`
+is set) if it is not already cached. For air-gapped or corporate environments
+without `huggingface.co` access, set `EMBEDDING_PROVIDER=ollama` (for example
+with `EMBEDDING_MODEL=all-minilm`) or `EMBEDDING_PROVIDER=openai` pointing at
+an internal `/v1/embeddings` server. Memory text and embeddings remain in the
+configured SQLite database. If `LLM_URL` (or `OLLAMA_URL`) or a remote
+`EMBEDDING_URL` points at a remote host or cloud service such as OpenAI or
+OpenRouter, memory text (and recall queries for remote embeddings) is sent to
+that host and leaves your machine. `LLM_API_KEY` and `EMBEDDING_API_KEY` are
+sent only to their respective configured endpoints when set.
 
 ### Archivist Strategies (`ARCHIVIST_STRATEGY`)
 You can combine multiple strategies by separating them with a comma (e.g. `nlp,llm`).
@@ -321,13 +329,33 @@ EMBEDDING_MODEL=Xenova/paraphrase-multilingual-MiniLM-L12-v2
 - **Vector size and pooling.** The vector tables store 384-dimensional embeddings, so the
   model must produce 384 values. A model with another size is rejected with an
   explicit error on its first embedding instead of failing inside `sqlite-vec`.
-  Embeddings use normalized mean pooling without query/passage prefixes, so models
-  expecting custom prompts or pooling strategies may behave differently.
-- **Mismatch warning.** The database records which model produced its vectors
-  (`embedding_metadata` table; existing databases are attributed to the former
-  default model). If `EMBEDDING_MODEL` differs, the server logs a warning at
-  startup: vectors from different models are not comparable, so semantic recall
-  would silently degrade.
+  Local `transformers` embeddings use normalized mean pooling without
+  query/passage prefixes; remote providers (`ollama` / `openai`) are L2-normalized
+  locally and zero vectors are rejected so `sqlite-vec` cosine sorting is never
+  poisoned. Note that `dimensions` is intentionally not sent for `openai`, so
+  models must natively emit 384-dimensional vectors.
+- **Air-gapped / corporate networks (Ollama or OpenAI-compatible embeddings).**
+  Set `EMBEDDING_PROVIDER=ollama` with a local Ollama instance (`ollama pull all-minilm`;
+  note `all-minilm:latest` uses a 256-token context window) or
+  `EMBEDDING_PROVIDER=openai` with any OpenAI-compatible `/v1/embeddings` server.
+  Neither inherits `OLLAMA_URL`, `LLM_URL`, or `LLM_API_KEY`, and failures never
+  fall back silently to Hugging Face downloads.
+
+  ```bash
+  EMBEDDING_PROVIDER=ollama EMBEDDING_MODEL=all-minilm \
+    npm run reembed -- --db ~/.memory/memory.db
+  EMBEDDING_PROVIDER=ollama EMBEDDING_MODEL=all-minilm \
+    npm run reembed -- --db ~/.memory/memory.db \
+    --apply --backup ~/.memory/backups/memory-before-ollama-reembed.db
+  ```
+
+- **Mismatch warning.** The database records which provider and model produced
+  its vectors (`embedding_metadata` table; existing databases without a record
+  are attributed to `transformers` and the former default model, and legacy rows
+  with only `model` are treated as `transformers`). If either
+  `EMBEDDING_PROVIDER` or `EMBEDDING_MODEL` differs, the server logs a warning
+  at startup: vectors from different providers or models are not comparable, so
+  semantic recall would silently degrade.
 - **Re-embedding.** Stop every process writing to the database, then preview
   and apply with a new, explicit backup path:
 
@@ -339,10 +367,11 @@ EMBEDDING_MODEL=Xenova/paraphrase-multilingual-MiniLM-L12-v2
     --apply --backup ~/.memory/backups/memory-before-reembed.db
   ```
 
-  The command (also available as `--model <id>`) verifies the backup, computes
-  every memory and entity vector first, then swaps them in a single
-  transaction and records the new model. It aborts without writing if the
-  model has the wrong size or the database changes while it runs. With Docker
+  The command (also available with `--provider <transformers|ollama|openai>`
+  and `--model <id>`) verifies the backup, computes every memory and entity
+  vector first, then swaps them in a single transaction and records the new
+  provider and model. It aborts without writing if the model has the wrong size,
+  returns non-finite values, or the database changes while it runs. With Docker
   Compose, stop the server and run it in a one-off container:
   `docker compose stop mcp-memory && docker compose run --rm mcp-memory node scripts/reembed.mjs --db /data/memory.db`
   (add `--apply --backup /data/backups/memory-before-reembed.db` once the preview looks right; `EMBEDDING_CACHE_DIR=/data/models` is preconfigured in `Dockerfile` and `docker-compose.yml` so downloaded model files persist in the `/data` volume).

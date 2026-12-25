@@ -13,8 +13,9 @@ import { v4 as uuidv4 } from "uuid";
 import fs from "fs-extra";
 import { getDb, RESOLVED_DB_PATH } from "./db/client.js";
 import { initSchema } from "./db/schema.js";
-import { getEmbedder, getEmbeddingConfig } from "./lib/embeddings.js";
+import { createEmbedder, getEmbedder, getEmbeddingConfig, type EmbeddingProvider } from "./lib/embeddings.js";
 import { checkEmbeddingModel, embeddingMismatchWarning } from "./lib/embedding_metadata.js";
+import { describeEndpoint } from "./lib/llm.js";
 import {
   CREATE_ENTITY_TOOL,
   CREATE_RELATION_TOOL,
@@ -92,14 +93,23 @@ db.function('ranked_score', scoreVectorRecall);
 
 initSchema(db);
 
+let embedder: EmbeddingProvider;
 if (process.env.TEST_MODE !== 'true') {
-  const embeddingStatus = checkEmbeddingModel(db, getEmbeddingConfig().model);
+  const embeddingConfig = getEmbeddingConfig();
+  if (embeddingConfig.provider !== 'transformers' && embeddingConfig.url) {
+    console.error(
+      `[Embeddings] Provider ${embeddingConfig.provider}, model ${embeddingConfig.model}, ` +
+      `endpoint ${describeEndpoint(embeddingConfig.url)}`,
+    );
+  }
+  const embeddingStatus = checkEmbeddingModel(db, embeddingConfig.model, embeddingConfig.provider);
   if (embeddingStatus.status === 'mismatch') {
     console.error(embeddingMismatchWarning(embeddingStatus, RESOLVED_DB_PATH));
   }
+  embedder = createEmbedder(embeddingConfig);
+} else {
+  embedder = getEmbedder();
 }
-
-const embedder = getEmbedder();
 const archivist = getArchivist(db, async (text) => {
     const vectors = await embedder.embed(text);
     return Array.from(vectors);

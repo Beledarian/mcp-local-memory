@@ -41,6 +41,12 @@ services:
       # - EMBEDDING_MODEL=Xenova/paraphrase-multilingual-MiniLM-L12-v2
       # - MEMORY_LANGUAGE=de
       # - MEMORY_SEMANTIC_ONLY_MIN_RELEVANCE=0.65
+      # Optional remote embeddings (Ollama /api/embed or OpenAI-compatible /v1/embeddings):
+      # - EMBEDDING_PROVIDER=ollama
+      # - EMBEDDING_URL=http://host.docker.internal:11434/api/embed
+      # - EMBEDDING_MODEL=all-minilm
+      # - EMBEDDING_API_KEY=your-api-key
+      # - EMBEDDING_TIMEOUT_MS=15000
       # Optional LLM provider (Ollama or OpenAI-compatible):
       # - ARCHIVIST_STRATEGY=llm
       # - LLM_PROVIDER=openai
