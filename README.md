@@ -143,12 +143,18 @@ For direct non-loopback connections, set `MEMORY_MCP_ALLOWED_HOSTS` (for example
 | `ENTITY_FUZZY_MATCH` | `1` | Typo matching for automatically extracted entity names (see [entity matching](#entity-matching)); `0` disables it. |
 | `USE_WORKER` | `false` | Run archivist processing in a worker while retaining durable acknowledgement. |
 | `EXTENSIONS_PATH` | unset | Directory containing opt-in JavaScript extensions. |
-| `EMBEDDING_MODEL` | `Xenova/all-MiniLM-L6-v2` | Local embedding model; must produce 384-dimensional vectors. See [Changing the embedding model](docs/extended-guide.md#changing-the-embedding-model). |
+| `EMBEDDING_PROVIDER` | `transformers` | Embedding backend: `transformers` (default local ONNX), `ollama` (`/api/embed`), or `openai` (any OpenAI-compatible `/v1/embeddings` server). |
+| `EMBEDDING_URL` | `ollama`: `http://localhost:11434/api/embed`; `openai`: `http://localhost:1234/v1/embeddings` | Endpoint for remote embedding providers (`http://` or `https://` only). Does not inherit `OLLAMA_URL` or `LLM_URL`. |
+| `EMBEDDING_MODEL` | `transformers`: `Xenova/all-MiniLM-L6-v2`; `ollama`/`openai`: `all-minilm` | Embedding model name; must produce 384-dimensional vectors. See [Changing the embedding model](docs/extended-guide.md#changing-the-embedding-model). |
+| `EMBEDDING_API_KEY` | unset | Sent as `Authorization: Bearer <key>` for remote embedding providers only when set. Does not inherit `LLM_API_KEY`. |
+| `EMBEDDING_TIMEOUT_MS` | `15000` | Request timeout in milliseconds (`1..2147483647`) for remote embedding providers. |
 
 > **Privacy warning:** `ARCHIVIST_STRATEGY=llm` sends the text of every saved
-> memory to `LLM_URL`. If that is a cloud service (OpenAI, OpenRouter or any
-> remote host), your memory text leaves this machine and is stored and processed
-> under that provider's terms. Keep the endpoint local if that is not acceptable.
+> memory to `LLM_URL`, and a remote `EMBEDDING_PROVIDER` sends every saved
+> memory and recall query to `EMBEDDING_URL`. If either is a cloud service
+> (OpenAI, OpenRouter or any remote host), your text leaves this machine and is
+> stored and processed under that provider's terms. Keep both endpoints local
+> if that is not acceptable.
 
 All scoring, context, archivist, task, and extension variables are documented
 in the [configuration reference](docs/extended-guide.md#configuration).

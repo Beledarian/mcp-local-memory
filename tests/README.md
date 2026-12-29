@@ -7,6 +7,7 @@ Test modules:
 
 - `archivist-hygiene.test.ts` — Tag sanitization, changelog TTL, archivist precision gates, and tool profiles.
 - `embedding-model.test.ts`: Configurable `EMBEDDING_MODEL`, `EMBEDDING_CACHE_DIR` (`env.cacheDir`), dimension guard, `embedding_metadata` mismatch detection, and atomic `reembed`.
+- `embedding-provider.test.ts`: Remote `ollama` (`/api/embed`) and `openai` (`/v1/embeddings`) embedding providers, URL/key isolation, strict validation, overflow-safe L2 normalization, zero-vector rejection, timeouts, provider-aware metadata/reembed, and `retag-memories` fail-closed mismatch check.
 - `entity-resolution.test.ts` — Canonical entity resolution, aliases, fuzzy/ending rules, and merges.
 - `graph-entity-matching.test.ts` — Manual entity creation, case normalization, and rename cascades.
 - `graph-surfaces.test.ts` — `read_graph` (alias lookup, provenance-first memories, BFS depth, Mermaid safety, Trap B/C), `context_provider` (ranking, neutral User/Agent lookup, Trap B/C, whole-word matching), and `clustering` (memory-only default, determinism, zero-norm safety).
